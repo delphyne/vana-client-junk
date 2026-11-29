@@ -11,7 +11,7 @@
 # MODS_DIR overrides where the client keeps its mods; MOD_NAME the link's name, which is the mod's id (/lua load junk).
 #
 # The mod itself is not written yet (handoffs/2026-11-29-junk.md): until mod.toml and init.lua exist, check and test
-# say so and install refuses.
+# say so and stop, and install does nothing (so the workspace's `make mods` passes over it).
 
 MOD_NAME ?= junk
 PYTHON ?= python3
@@ -34,7 +34,7 @@ LINK = $(MODS_DIR)/$(MOD_NAME)
 LUA_FILES := init.lua $(wildcard lib/*.lua)
 
 .DEFAULT_GOAL := help
-.PHONY: help have-mod install uninstall check check-python test stubs
+.PHONY: help have-mod install link uninstall check check-python test stubs
 
 help:
 	@echo "make install     check and test the mod, then link it into $(MODS_DIR) as '$(MOD_NAME)'"
@@ -66,7 +66,11 @@ test: have-mod
 
 # A link, not a copy: `git pull` here updates the mod, and /lua reload $(MOD_NAME) loads it. An existing link is
 # repointed; anything else under that name is left alone.
-install: check
+install:
+	@[ -f mod.toml ] && [ -f init.lua ] || { echo "$(MOD_NAME): not written yet (handoffs/), nothing to install"; exit 0; }; \
+	$(MAKE) --no-print-directory check && $(MAKE) --no-print-directory link
+
+link:
 	@mkdir -p "$(MODS_DIR)"
 	@if [ -L "$(LINK)" ]; then \
 	  ln -sfn "$(CURDIR)" "$(LINK)" && echo "relinked $(LINK) -> $(CURDIR)"; \
