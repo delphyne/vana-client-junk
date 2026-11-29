@@ -1,0 +1,423 @@
+-- init.lua run against stand-ins for the client's API (in its own environment, so nothing leaks into the other
+-- tests). sleep is recorded, not waited; `on_sleep` lets a test change the world between two sales.
+local T = require("test.t")
+
+local NAMES = { [17] = "Ash Log", [922] = "Bat Wing", [4096] = "Fire Crystal", [100] = "Ring", [101] = "Ring",
+  [555] = "Moldy Ring" }
+-- Moldy Ring is Rare, Ex and NoSale.
+local FLAGS = { [555] = 0xD000, [17] = 0x8000 }
+
+local function item(slot, id, count, locked)
+  return { bag = 0, slot = slot, id = id, count = count, locked = locked or 0 }
+end
+
+-- A fresh client with init.lua loaded and its load event fired. `opts`: settings, character, account (the stored
+-- tables, kept by the caller to stand for a reload), items, shop.
+local function client(opts)
+  opts = opts or {}
+  local c = {
+    lines = {}, sold = {}, dropped = {}, sleeps = {}, saves = 0, timers = {}, next_timer = 0, windows = {}, open = {}, updates = {},
+    settings = opts.settings or {}, character = opts.character or {}, account = opts.account or {},
+    items = opts.items or {}, shop = opts.shop, held = {},
+  }
+  local registered, handlers, win = {}, {}, {}
+  local env = setmetatable({
+    chat = { add = function(text) c.lines[#c.lines + 1] = text end },
+    commands = {
+      register = function(name, fn) registered[name] = fn end,
+      usage = function(name) return { "/" .. name, "/" .. name .. " sell" } end,
+    },
+    settings = {
+      get = function(key)
+        local v = c.settings[key]
+        if v == nil then v = ({ mode = "Manual", dry_run = false })[key] end
+        return v
+      end,
+    },
+    storage = setmetatable({ save = function() c.saves = c.saves + 1 end }, {
+      __index = function(_, k) return k == "character" and c.character or k == "account" and c.account or nil end,
+    }),
+    res = {
+      name = function(kind, id) return kind == "item" and NAMES[id] or nil end,
+      item = function(id) return NAMES[id] and { name = NAMES[id], flags = FLAGS[id] or 0 } or nil end,
+    },
+    game = {
+      shop = function() return c.shop end,
+      items = function(bag) return bag == 0 and c.items or {} end,
+      find_items = function(name) return c.held[name:lower()] or {} end,
+    },
+    actions = {
+      sell = function(slot, count) c.sold[#c.sold + 1] = { slot = slot, count = count } end,
+      drop = function(slot) c.dropped[#c.dropped + 1] = slot end,
+    },
+    sleep = function(s)
+      if s >= 1 then c.sleeps[#c.sleeps + 1] = s end
+      if s >= 1 and c.on_sleep then c.on_sleep(#c.sleeps) end
+    end,
+    timer = {
+      every = function(s, fn)
+        c.next_timer = c.next_timer + 1
+        c.timers[c.next_timer] = { seconds = s, fn = fn }
+        return c.next_timer
+      end,
+      cancel = function(id) c.timers[id] = nil end,
+    },
+    events = { on = function(name, fn) handlers[name] = fn end },
+    ui = {
+      native = { highlighted = function() return c.highlighted end },
+      window = function(id, spec) c.windows[id] = spec end,
+      open = function(id) c.open[id] = true end,
+      close = function(id) c.open[id] = nil end,
+      is_open = function(id) return c.open[id] == true end,
+      on = function(id, fn) win[id] = fn end,
+      prompt = function(text, buttons, handler) c.prompt = { text = text, buttons = buttons, handler = handler } end,
+      update = function(id, element, fields)
+        c.updates[#c.updates + 1] = { element = element, fields = fields }
+        if element == "items" then
+          c.rows = fields.rows
+          c.cursor = fields.at
+        end
+      end,
+    },
+  }, { __index = _G })
+  assert(loadfile("init.lua", "t", env))()
+  handlers.load()
+
+  -- /junk <line>: the lines it printed.
+  function c.run(line)
+    c.lines = {}
+    local words = {}
+    for w in (line or ""):gmatch("%S+") do words[#words + 1] = w end
+    registered.junk(table.unpack(words))
+    return c.lines
+  end
+  function c.set(key, value)
+    c.settings[key] = value
+    handlers.settings_changed(key, value)
+  end
+  -- One turn of every running timer.
+  function c.tick()
+    c.lines = {}
+    for _, t in pairs(c.timers) do t.fn() end
+    return c.lines
+  end
+  -- The window: its rows as text, a button press on a row, a line typed into Add.
+  function c.cells()
+    local out = {}
+    for i, r in ipairs(c.rows or c.windows.lists.elements[1].rows) do out[i] = table.concat(r.cells, " | ") end
+    return out
+  end
+  -- Enter on a row: the prompt it opens. press: that, then one of the prompt's buttons (nil: Escape).
+  function c.choose(row)
+    c.prompt = nil
+    win.lists("lists", { kind = "select", id = "items", index = row })
+    return c.prompt
+  end
+  function c.press(row, button)
+    local p = c.choose(row)
+    if p then p.handler(button) end
+  end
+  function c.type(text)
+    c.lines = {}
+    win.lists("lists", { kind = "change", id = "add", text = text })
+    return c.lines
+  end
+  function c.timer_count()
+    local n = 0
+    for _ in pairs(c.timers) do n = n + 1 end
+    return n
+  end
+  return c
+end
+
+local BAG = { item(1, 922, 12), item(2, 17, 3), item(3, 922, 5), item(4, 4096, 12) }
+
+return {
+  ["add by name goes on the character's list, with global on the shared one"] = function()
+    local c = client()
+    T.equal(c.run("add bat wing"), { "[junk] Bat Wing is on your list: every stack is sold." })
+    T.equal(c.run("add global Ash Log"), { "[junk] Ash Log is on the global list: every stack is sold." })
+    T.equal(c.character.items, { ["922"] = { keep = 0 } })
+    T.equal(c.account.items, { ["17"] = { keep = 0 } })
+    T.equal(c.saves, 2)
+    T.equal(c.run("add Bat Wing"), { "[junk] Bat Wing is already on your list." })
+    T.equal(c.saves, 2)
+  end,
+  ["add by id; an unknown name or id, a pattern and a shared name are refused"] = function()
+    local c = client()
+    T.equal(c.run("add 4096"), { "[junk] Fire Crystal is on your list: every stack is sold." })
+    T.equal(c.run("add dragon"), { '[junk] No item is called "dragon". Give its exact name or its id.' })
+    T.equal(c.run("add bat*"), { '[junk] No item is called "bat*". Give its exact name or its id.' })
+    T.equal(c.run("add 5"), { '[junk] No item is called "5". Give its exact name or its id.' })
+    T.equal(c.run("add ring"), { '[junk] "ring" is 2 items (ids 100, 101). Add the one you mean by its id.' })
+    T.equal(c.character.items, { ["4096"] = { keep = 0 } })
+  end,
+  ["a name the tables lack is tried against what you hold"] = function()
+    local c = client()
+    c.held["a bat wing"] = { item(1, 922, 12), item(3, 922, 5) }
+    T.equal(c.run("add a bat wing"), { "[junk] Bat Wing is on your list: every stack is sold." })
+  end,
+  ["add without a name takes the item the cursor is on"] = function()
+    local c = client()
+    T.equal(c.run("add"), { "[junk] Put the cursor on an item, or give its name." })
+    c.highlighted = { window = "magic", kind = "spell", id = 922 }
+    T.equal(c.run("add"), { "[junk] Put the cursor on an item, or give its name." })
+    c.highlighted = { window = "items", kind = "item", id = 922, bag = 0, slot = 1 }
+    T.equal(c.run("add global"), { "[junk] Bat Wing is on the global list: every stack is sold." })
+    T.equal(c.account.items, { ["922"] = { keep = 0 } })
+  end,
+  ["keep adds an item that is not listed and changes one that is"] = function()
+    local c = client()
+    T.equal(c.run("keep 12 Bat Wing"), { "[junk] Bat Wing is on your list: all but 12 are sold." })
+    T.equal(c.run("keep 5 bat wing"), { "[junk] Bat Wing is on your list: all but 5 are sold." })
+    T.equal(c.run("keep 0 bat wing"), { "[junk] Bat Wing is on your list: every stack is sold." })
+    T.equal(c.character.items, { ["922"] = { keep = 0 } })
+    c.highlighted = { window = "items", kind = "item", id = 17 }
+    T.equal(c.run("keep global 3"), { "[junk] Ash Log is on the global list: all but 3 are sold." })
+  end,
+  ["keep without global on a global item makes the character's own entry"] = function()
+    local c = client({ account = { items = { ["922"] = { keep = 0 } } } })
+    c.run("keep 5 Bat Wing")
+    T.equal(c.account.items, { ["922"] = { keep = 0 } })
+    T.equal(c.character.items, { ["922"] = { keep = 5 } })
+  end,
+  ["drop marks an item to be dropped; add marks it to be sold again"] = function()
+    local c = client()
+    T.equal(c.run("drop Bat Wing"), { "[junk] Bat Wing is on your list: every stack is dropped." })
+    T.equal(c.character.items, { ["922"] = { keep = 0, drop = true } })
+    T.equal(c.run("drop bat wing"), { "[junk] Bat Wing is already on your list." })
+    T.equal(c.run("keep 12 bat wing"), { "[junk] Bat Wing is on your list: all but 12 are dropped." })
+    T.equal(c.run("add bat wing"), { "[junk] Bat Wing is on your list: all but 12 are sold." })
+    T.equal(c.character.items, { ["922"] = { keep = 12 } })
+    c.highlighted = { window = "items", kind = "item", id = 17 }
+    T.equal(c.run("drop global"), { "[junk] Ash Log is on the global list: every stack is dropped." })
+    T.equal(c.account.items, { ["17"] = { keep = 0, drop = true } })
+  end,
+  ["an item no shop buys is refused by add and keep, and taken by drop"] = function()
+    local c = client()
+    local no = "[junk] Moldy Ring cannot be sold to a shop. /junk drop puts it on the list to be dropped."
+    T.equal(c.run("add Moldy Ring"), { no })
+    T.equal(c.run("keep 1 Moldy Ring"), { no })
+    c.run("")
+    T.equal(c.type("moldy ring"), { no })
+    T.equal(c.character.items, {})
+    T.equal(c.run("drop Moldy Ring"), { "[junk] Moldy Ring is on your list: every stack is dropped." })
+    T.equal(c.run("keep 1 Moldy Ring"), { "[junk] Moldy Ring is on your list: all but 1 are dropped." })
+    T.equal(c.run("add Moldy Ring"), { no })
+    T.equal(c.character.items, { ["555"] = { keep = 1, drop = true } })
+    T.equal(c.cells(), { "Moldy Ring | drop, keep 1 | Character" })
+  end,
+  ["remove"] = function()
+    local c = client({ character = { items = { ["922"] = { keep = 0 } } } })
+    T.equal(c.run("remove global Bat Wing"), { "[junk] Bat Wing is not on the global list." })
+    T.equal(c.run("remove Bat Wing"), { "[junk] Bat Wing is off your list." })
+    T.equal(c.character.items, {})
+  end,
+  ["list prints both lists"] = function()
+    local c = client({ character = { items = { ["922"] = { keep = 5 }, ["17"] = { keep = 0 } } } })
+    T.equal(c.run("list"), { "[junk] Character: Ash Log (sell all), Bat Wing (sell, keep 5)", "[junk] Global: empty" })
+  end,
+  ["help and an unknown word"] = function()
+    local c = client()
+    T.equal(c.run("help"), { "[junk] /junk", "[junk] /junk sell" })
+    T.equal(c.run("bogus"), { '[junk] Unknown command "bogus". Try /junk help.' })
+  end,
+
+  ["sell: needs a shop and something listed"] = function()
+    local c = client({ items = BAG })
+    T.equal(c.run("sell"), { "[junk] Open an NPC shop first." })
+    c.shop = {}
+    T.equal(c.run("sell"), { "[junk] Nothing on your lists to sell or drop." })
+    T.equal(c.sold, {})
+  end,
+  ["sell: both lists, the character's keep count winning, paced"] = function()
+    local c = client({ items = BAG, shop = {}, character = { items = { ["922"] = { keep = 12 } } },
+      account = { items = { ["922"] = { keep = 0 }, ["17"] = { keep = 0 } } } })
+    T.equal(c.run("sell"), { "[junk] Sold 2 stacks of 2 items." })
+    T.equal(c.sold, { { slot = 3, count = 5 }, { slot = 2, count = 3 } })
+    T.equal(c.sleeps, { 1.5 })
+  end,
+  ["sell: a dry run prints each sale at the same pace and sells nothing"] = function()
+    local c = client({ items = BAG, shop = {}, settings = { dry_run = true },
+      character = { items = { ["922"] = { keep = 0 }, ["17"] = { keep = 0 } } } })
+    T.equal(c.run("sell"), {
+      "[junk] Dry run: would sell 5 Bat Wing.", "[junk] Dry run: would sell 12 Bat Wing.",
+      "[junk] Dry run: would sell 3 Ash Log.", "[junk] Dry run: would have sold 3 stacks of 2 items.",
+    })
+    T.equal(c.sold, {})
+    T.equal(c.sleeps, { 1.5, 1.5 })
+  end,
+  ["sell: items marked to drop are dropped in the same run, whole stacks only"] = function()
+    local c = client({ items = { item(1, 922, 12), item(2, 555, 1), item(3, 17, 3), item(4, 17, 12) }, shop = {},
+      character = { items = { ["922"] = { keep = 0 }, ["555"] = { keep = 0, drop = true }, ["17"] = { keep = 5, drop = true } } } })
+    T.equal(c.run("sell"), { "[junk] Sold 1 stack of 1 item, dropped 2 stacks of 2 items." })
+    T.equal(c.sold, { { slot = 1, count = 12 } })
+    T.equal(c.dropped, { 2, 3 })
+    T.equal(c.sleeps, { 1.5, 1.5 })
+  end,
+  ["sell: a dry run prints the drops too and drops nothing"] = function()
+    local c = client({ items = { item(1, 922, 12), item(2, 555, 1) }, shop = {}, settings = { dry_run = true },
+      character = { items = { ["922"] = { keep = 0 }, ["555"] = { keep = 0, drop = true } } } })
+    T.equal(c.run("sell"), {
+      "[junk] Dry run: would sell 12 Bat Wing.", "[junk] Dry run: would drop 1 Moldy Ring.",
+      "[junk] Dry run: would have sold 1 stack of 1 item, dropped 1 stack of 1 item.",
+    })
+    T.equal(c.sold, {})
+    T.equal(c.dropped, {})
+  end,
+  ["sell: an item to sell that no shop buys is left alone and named, in auto mode too"] = function()
+    local stored = { items = { ["555"] = { keep = 0 }, ["922"] = { keep = 0 } } }
+    local skip = "[junk] Moldy Ring cannot be sold to a shop: left alone. /junk drop marks it to be dropped."
+    local c = client({ items = { item(1, 922, 12), item(2, 555, 1) }, shop = {}, account = stored })
+    T.equal(c.run("sell"), { skip, "[junk] Sold 1 stack of 1 item." })
+    T.equal(c.sold, { { slot = 1, count = 12 } })
+    T.equal(c.dropped, {})
+    T.equal(c.run("list")[2], "[junk] Global: Bat Wing (sell all), Moldy Ring (can't sell)")
+    c = client({ items = { item(2, 555, 1) }, settings = { mode = "Auto" }, account = stored })
+    c.shop = {}
+    T.equal(c.tick(), { skip })
+    T.equal(c.sold, {})
+  end,
+  ["sell: a stack to drop that changed size while the run waited is passed over"] = function()
+    local c = client({ items = { item(1, 922, 12), item(2, 17, 3) }, shop = {},
+      character = { items = { ["922"] = { keep = 0 }, ["17"] = { keep = 0, drop = true } } } })
+    c.on_sleep = function() c.items = { item(2, 17, 5) } end
+    T.equal(c.run("sell"), { "[junk] Sold 1 stack of 1 item." })
+    T.equal(c.dropped, {})
+  end,
+  ["sell: stops when the shop closes"] = function()
+    local c = client({ items = BAG, shop = {}, character = { items = { ["922"] = { keep = 0 }, ["17"] = { keep = 0 } } } })
+    c.on_sleep = function(n) if n == 2 then c.shop = nil end end
+    T.equal(c.run("sell"), { "[junk] The shop closed: stopped.", "[junk] Sold 2 stacks of 1 item." })
+    T.equal(c.sold, { { slot = 3, count = 5 }, { slot = 1, count = 12 } })
+  end,
+  ["sell: a stack that changed while the run waited is passed over"] = function()
+    local c = client({ items = { item(1, 922, 12), item(3, 922, 5) }, shop = {},
+      character = { items = { ["922"] = { keep = 0 } } } })
+    c.on_sleep = function() c.items = { item(1, 17, 3), item(3, 922, 5) } end
+    T.equal(c.run("sell"), { "[junk] Sold 1 stack of 1 item." })
+    T.equal(c.sold, { { slot = 3, count = 5 } })
+  end,
+  ["sell: a second run while one is going is refused"] = function()
+    local c = client({ items = BAG, shop = {}, character = { items = { ["922"] = { keep = 0 } } } })
+    local inner
+    c.on_sleep = function()
+      c.on_sleep = nil
+      local outer = c.lines
+      inner = c.run("sell")
+      c.lines = outer
+    end
+    c.run("sell")
+    T.equal(inner, { "[junk] A sell run is already going." })
+    T.equal(#c.sold, 2)
+  end,
+
+  ["manual mode has no timer"] = function()
+    local c = client({ items = BAG, character = { items = { ["922"] = { keep = 0 } } } })
+    T.equal(c.timer_count(), 0)
+    c.shop = {}
+    c.tick()
+    T.equal(c.sold, {})
+  end,
+  ["auto mode sells once each time a shop opens, and says nothing with nothing to sell"] = function()
+    local c = client({ items = BAG, settings = { mode = "Auto" }, character = { items = { ["17"] = { keep = 0 } } } })
+    T.equal(c.timer_count(), 1)
+    T.equal(c.tick(), {})
+    c.shop = {}
+    T.equal(c.tick(), { "[junk] Sold 1 stack of 1 item." })
+    T.equal(c.tick(), {})
+    T.equal(c.sold, { { slot = 2, count = 3 } })
+    c.shop = nil
+    c.tick()
+    c.shop = {}
+    c.items = {}
+    T.equal(c.tick(), {})
+    T.equal(#c.sold, 1)
+  end,
+  ["auto mode respects the dry run"] = function()
+    local c = client({ items = BAG, settings = { mode = "Auto", dry_run = true },
+      character = { items = { ["17"] = { keep = 0 } } } })
+    c.shop = {}
+    T.equal(c.tick(), { "[junk] Dry run: would sell 3 Ash Log.", "[junk] Dry run: would have sold 1 stack of 1 item." })
+    T.equal(c.sold, {})
+  end,
+  ["switching the mode starts and stops the timer; a shop already open is not sold to"] = function()
+    local c = client({ items = BAG, shop = {}, character = { items = { ["17"] = { keep = 0 } } } })
+    c.set("mode", "Auto")
+    T.equal(c.timer_count(), 1)
+    c.tick()
+    T.equal(c.sold, {})
+    c.set("dry_run", true)
+    T.equal(c.timer_count(), 1)
+    c.set("mode", "Manual")
+    T.equal(c.timer_count(), 0)
+  end,
+
+  ["the window lists both lists and /junk toggles it"] = function()
+    local c = client({ character = { items = { ["922"] = { keep = 5 } } }, account = { items = { ["17"] = { keep = 0 } } } })
+    c.run("")
+    assert(c.open.lists)
+    T.equal(c.cells(), { "Ash Log | sell all | Global", "Bat Wing | sell, keep 5 | Character" })
+    c.run("")
+    assert(not c.open.lists)
+  end,
+  ["choosing a row asks what to do with it"] = function()
+    local c = client({ character = { items = { ["922"] = { keep = 5 } } },
+      account = { items = { ["17"] = { keep = 0, drop = true } } } })
+    c.run("")
+    local p = c.choose(2)
+    T.equal(p.text, "Bat Wing (your list): sell, keep 5")
+    T.equal(p.buttons, { "Remove", "To Global", "Drop", "Keep -1", "Keep +1", "Keep +12" })
+    p = c.choose(1)
+    T.equal(p.text, "Ash Log (the global list): drop all")
+    T.equal(p.buttons, { "Remove", "To Character", "Sell", "Keep -1", "Keep +1", "Keep +12" })
+    T.equal(c.choose(3), nil)
+    c.press(2, nil)
+    T.equal(c.character.items, { ["922"] = { keep = 5 } })
+    T.equal(c.saves, 0)
+  end,
+  ["the prompt's buttons act on the chosen row"] = function()
+    local c = client({ character = { items = { ["922"] = { keep = 5 } } }, account = { items = { ["17"] = { keep = 0 } } } })
+    c.run("")
+    c.press(2, 5)
+    c.press(2, 6)
+    c.press(2, 4)
+    T.equal(c.character.items, { ["922"] = { keep = 17 } })
+    c.press(1, 4)
+    T.equal(c.account.items, { ["17"] = { keep = 0 } })
+    c.press(2, 2)
+    T.equal(c.character.items, {})
+    T.equal(c.account.items, { ["17"] = { keep = 0 }, ["922"] = { keep = 17 } })
+    T.equal(c.cells(), { "Ash Log | sell all | Global", "Bat Wing | sell, keep 17 | Global" })
+    T.equal(c.cursor, 2)
+    c.press(1, 1)
+    T.equal(c.cells(), { "Bat Wing | sell, keep 17 | Global" })
+    c.press(5, 1)
+    T.equal(c.prompt, nil)
+    T.equal(c.cells(), { "Bat Wing | sell, keep 17 | Global" })
+    assert(c.saves >= 5)
+  end,
+  ["the prompt's Sell / Drop button switches the rule, but never to selling what no shop buys"] = function()
+    local c = client({ character = { items = { ["922"] = { keep = 5 }, ["555"] = { keep = 0, drop = true } } } })
+    c.run("")
+    T.equal(c.cells(), { "Bat Wing | sell, keep 5 | Character", "Moldy Ring | drop all | Character" })
+    c.press(1, 3)
+    T.equal(c.character.items["922"], { keep = 5, drop = true })
+    c.press(1, 2)
+    T.equal(c.account.items, { ["922"] = { keep = 5, drop = true } })
+    c.press(1, 3)
+    T.equal(c.account.items, { ["922"] = { keep = 5 } })
+    c.lines = {}
+    c.press(2, 3)
+    T.equal(c.lines, { "[junk] Moldy Ring cannot be sold to a shop." })
+    T.equal(c.character.items, { ["555"] = { keep = 0, drop = true } })
+  end,
+  ["the window's Add line adds to the character's list and clears itself"] = function()
+    local c = client()
+    c.run("")
+    T.equal(c.type("  bat wing "), { "[junk] Bat Wing is on your list: every stack is sold." })
+    T.equal(c.cells(), { "Bat Wing | sell all | Character" })
+    T.equal(c.updates[1], { element = "add", fields = { text = "" } })
+    T.equal(c.type("dragon"), { '[junk] No item is called "dragon". Give its exact name or its id.' })
+  end,
+}

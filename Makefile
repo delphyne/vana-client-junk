@@ -9,9 +9,6 @@
 # The Python tool uses the standard library only (3.11 or newer, for tomllib).
 #
 # MODS_DIR overrides where the client keeps its mods; MOD_NAME the link's name, which is the mod's id (/lua load junk).
-#
-# The mod itself is not written yet (handoffs/2026-11-29-junk.md): until mod.toml and init.lua exist, check and test
-# say so and stop, and install does nothing (so the workspace's `make mods` passes over it).
 
 MOD_NAME ?= junk
 PYTHON ?= python3
@@ -79,7 +76,7 @@ link:
 	else \
 	  ln -s "$(CURDIR)" "$(LINK)" && echo "linked $(LINK) -> $(CURDIR)"; \
 	fi
-	@echo "In the client: Config > Settings > Mods, switch on Junk, grant it actions and automation, then /lua load $(MOD_NAME) (or log in again)."
+	@echo "In the client: Config > Settings > Mods, switch on Junk, grant it actions, automation and ui.native, then /lua load $(MOD_NAME) (or log in again)."
 
 uninstall:
 	@if [ -L "$(LINK)" ] && [ "$$(readlink "$(LINK)")" = "$(CURDIR)" ]; then \

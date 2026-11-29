@@ -1,0 +1,150 @@
+-- lib/junk.lua: the command's words, the lists, the sell plan and the name index.
+local T = require("test.t")
+local junk = require("lib.junk")
+
+local function words(line)
+  local out = {}
+  for w in line:gmatch("%S+") do out[#out + 1] = w end
+  return out
+end
+
+local function item(slot, id, count, locked)
+  return { bag = 0, slot = slot, id = id, count = count, locked = locked or 0 }
+end
+
+return {
+  ["parse: no words opens the window"] = function()
+    T.equal(junk.parse({}), { verb = "window" })
+  end,
+  ["parse: add, with and without global and a name"] = function()
+    T.equal(junk.parse(words("add")), { verb = "add", scope = "character" })
+    T.equal(junk.parse(words("add global")), { verb = "add", scope = "global" })
+    T.equal(junk.parse(words("add Bat Wing")), { verb = "add", scope = "character", name = "Bat Wing" })
+    T.equal(junk.parse(words("ADD Global bat wing")), { verb = "add", scope = "global", name = "bat wing" })
+    T.equal(junk.parse(words("drop global Moldy Ring")), { verb = "drop", scope = "global", name = "Moldy Ring" })
+    T.equal(junk.parse(words("drop")), { verb = "drop", scope = "character" })
+    T.equal(junk.parse(words("remove global 922")), { verb = "remove", scope = "global", name = "922" })
+  end,
+  ["parse: keep takes a whole count of 0 or more, then a name"] = function()
+    T.equal(junk.parse(words("keep 12 Bat Wing")), { verb = "keep", scope = "character", n = 12, name = "Bat Wing" })
+    T.equal(junk.parse(words("keep global 0")), { verb = "keep", scope = "global", n = 0 })
+    for _, line in ipairs({ "keep", "keep Bat Wing", "keep -1 Bat Wing", "keep 1.5 Bat Wing", "keep global" }) do
+      assert(junk.parse(words(line)).error, line .. " should be refused")
+    end
+  end,
+  ["parse: sell, list and help take nothing more; an unknown word is refused"] = function()
+    T.equal(junk.parse(words("sell")), { verb = "sell", scope = "character" })
+    assert(junk.parse(words("sell global")).error)
+    assert(junk.parse(words("sell Bat Wing")).error)
+    T.equal(junk.parse(words("bogus")), { error = 'Unknown command "bogus". Try /junk help.' })
+  end,
+
+  ["lists: set adds, changes a keep count, and leaves it alone without one"] = function()
+    local l = {}
+    T.equal(junk.set(l, 922), "added")
+    T.equal(junk.set(l, 922), "same")
+    T.equal(junk.set(l, 922, 12), "changed")
+    T.equal(junk.set(l, 922), "same")
+    T.equal(junk.set(l, 922, 12), "same")
+    T.equal(l, { ["922"] = { keep = 12 } })
+    T.equal(junk.set(l, 922, nil, true), "changed")
+    T.equal(junk.set(l, 922, 3), "changed")
+    T.equal(l, { ["922"] = { keep = 3, drop = true } })
+    T.equal(junk.set(l, 922, 12, false), "changed")
+    T.equal(junk.set(l, 17, nil, true), "added")
+    T.equal(junk.get(l, 17), { keep = 0, drop = true })
+    junk.remove(l, 17)
+    T.equal(junk.get(l, 922), { keep = 12 })
+    T.equal(junk.remove(l, 922), true)
+    T.equal(junk.remove(l, 922), false)
+    T.equal(l, {})
+  end,
+  ["lists: tidy keeps what storage gives back and drops the rest"] = function()
+    T.equal(junk.tidy({ ["7"] = { keep = 1, drop = true }, ["8"] = { drop = "yes" } }),
+      { ["7"] = { keep = 1, drop = true }, ["8"] = { keep = 0 } })
+    T.equal(junk.tidy({ ["922"] = { keep = 3 }, [17] = {}, ["x"] = { keep = 1 }, ["4"] = { keep = -2 }, ["5"] = "y" }),
+      { ["922"] = { keep = 3 }, ["17"] = { keep = 0 }, ["4"] = { keep = 0 }, ["5"] = { keep = 0 } })
+    T.equal(junk.tidy(nil), {})
+  end,
+  ["lists: merged takes the character's entry over the global one"] = function()
+    T.equal(junk.merged({ ["922"] = { keep = 5 } }, { ["922"] = { keep = 0 }, ["17"] = { keep = 2 } }),
+      { [922] = { keep = 5 }, [17] = { keep = 2 } })
+    T.equal(junk.merged({ ["922"] = { keep = 0 } }, { ["922"] = { keep = 3, drop = true } }), { [922] = { keep = 0 } })
+    T.equal(junk.merged({}, { ["922"] = { keep = 3, drop = true } }), { [922] = { keep = 3, drop = true } })
+  end,
+  ["lists: rows are by name, the character's before the global one"] = function()
+    local names = { [922] = "Bat Wing", [17] = "ash log", [4096] = "Fire Crystal" }
+    local rows = junk.rows({ ["922"] = { keep = 5 }, ["4096"] = { keep = 0 } },
+      { ["922"] = { keep = 0 }, ["17"] = { keep = 2 } }, function(id) return names[id] end)
+    local got = {}
+    for i, r in ipairs(rows) do got[i] = ("%s %s %d"):format(r.name, r.scope, r.keep) end
+    T.equal(got, { "ash log global 2", "Bat Wing character 5", "Bat Wing global 0", "Fire Crystal character 0" })
+  end,
+
+  ["plan: every free stack of a listed item, nothing else"] = function()
+    local bag = { item(1, 922, 12), item(2, 17, 3), item(3, 922, 5), item(4, 922, 12, 5), item(5, 4096, 12, 25) }
+    T.equal(junk.plan(bag, { [922] = { keep = 0 }, [4096] = { keep = 0 } }),
+      { { slot = 3, id = 922, count = 5 }, { slot = 1, id = 922, count = 12 } })
+  end,
+  ["plan: a keep count sells the excess, the smallest stacks first, the last in part"] = function()
+    local bag = { item(1, 922, 12), item(2, 922, 12), item(3, 922, 5) }
+    T.equal(junk.plan(bag, { [922] = { keep = 12 } }), { { slot = 3, id = 922, count = 5 }, { slot = 1, id = 922, count = 12 } })
+    T.equal(junk.plan(bag, { [922] = { keep = 20 } }), { { slot = 3, id = 922, count = 5 }, { slot = 1, id = 922, count = 4 } })
+    T.equal(junk.plan(bag, { [922] = { keep = 29 } }), {})
+    T.equal(junk.plan(bag, { [922] = { keep = 99 } }), {})
+  end,
+  ["plan: a locked stack does not count toward what is kept"] = function()
+    T.equal(junk.plan({ item(1, 922, 12, 5), item(2, 922, 12) }, { [922] = { keep = 12 } }), {})
+  end,
+  ["plan: a drop takes whole stacks only, so it may keep more than asked, never less"] = function()
+    local bag = { item(1, 922, 12), item(2, 922, 12), item(3, 922, 5) }
+    local d = function(slot, n) return { slot = slot, id = 922, count = n, drop = true } end
+    T.equal(junk.plan(bag, { [922] = { keep = 0, drop = true } }), { d(3, 5), d(1, 12), d(2, 12) })
+    T.equal(junk.plan(bag, { [922] = { keep = 12, drop = true } }), { d(3, 5), d(1, 12) })
+    T.equal(junk.plan(bag, { [922] = { keep = 20, drop = true } }), { d(3, 5) })
+    T.equal(junk.plan(bag, { [922] = { keep = 26, drop = true } }), {})
+  end,
+  ["plan: an item to sell that no shop buys is left out and named; one to drop is not"] = function()
+    local bag = { item(1, 922, 12), item(2, 17, 3), item(3, 4096, 1) }
+    local no = function(id) return id ~= 4096 end
+    local steps, skipped = junk.plan(bag, { [922] = { keep = 0 }, [17] = { keep = 0, drop = true }, [4096] = { keep = 0 } }, no)
+    T.equal(steps, { { slot = 2, id = 17, count = 3, drop = true }, { slot = 3, id = 4096, count = 1 } })
+    T.equal(skipped, { 922 })
+  end,
+  ["unsellable: the NoSale flag and linkshell items"] = function()
+    T.equal(junk.unsellable(922, 0), false)
+    T.equal(junk.unsellable(922, nil), false)
+    T.equal(junk.unsellable(922, 0xC000), false)
+    T.equal(junk.unsellable(922, 0x1000), true)
+    T.equal(junk.unsellable(922, 0xD040), true)
+    T.equal(junk.unsellable(0x202, 0), true)
+  end,
+  ["summary"] = function()
+    T.equal(junk.summary({}), "Sold 0 stacks of 0 items.")
+    T.equal(junk.summary({ { id = 1 } }), "Sold 1 stack of 1 item.")
+    T.equal(junk.summary({ { id = 1 }, { id = 1 }, { id = 2 } }), "Sold 3 stacks of 2 items.")
+    T.equal(junk.summary({ { id = 1, drop = true } }), "Dropped 1 stack of 1 item.")
+    T.equal(junk.summary({ { id = 1 }, { id = 2, drop = true }, { id = 2, drop = true } }),
+      "Sold 1 stack of 1 item, dropped 2 stacks of 1 item.")
+    T.equal(junk.summary({ { id = 1 }, { id = 2, drop = true } }, true),
+      "Dry run: would have sold 1 stack of 1 item, dropped 1 stack of 1 item.")
+    T.equal(junk.summary({ { id = 2, drop = true } }, true), "Dry run: would have dropped 1 stack of 1 item.")
+  end,
+
+  ["names: any case, an id as typed, several items under one name, no patterns"] = function()
+    local index = {}
+    junk.index_add(index, "Bat Wing", 922)
+    junk.index_add(index, "Ring", 1)
+    junk.index_add(index, "ring", 2)
+    junk.index_add(index, "Ring", 1)
+    junk.index_add(index, "", 3)
+    junk.index_add(index, nil, 4)
+    T.equal(junk.resolve(index, "bat wing"), { 922 })
+    T.equal(junk.resolve(index, "RING"), { 1, 2 })
+    T.equal(junk.resolve(index, "bat*"), {})
+    T.equal(junk.resolve(index, "bat"), {})
+    T.equal(junk.resolve(index, "4096"), { 4096 })
+    T.equal(junk.resolve(index, "0"), {})
+    T.equal(junk.resolve(index, "1.5"), {})
+  end,
+}

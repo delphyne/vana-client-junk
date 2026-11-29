@@ -1,0 +1,37 @@
+name = "Junk"
+version = "0.1.0"
+description = "Keeps a list of junk items and sells them to an NPC shop (or drops them), on a command or as the shop opens."
+authors = ["delphyne"]
+# actions: the sales and drops of /junk sell, sent when you type it (or a macro or key bind runs it).
+# automation: in Auto mode the sales and drops start from a timer when a shop opens, not from your input.
+# ui.native: /junk add and /junk keep without a name read which item the cursor is on.
+permissions = ["actions", "automation", "ui.native"]
+
+[settings.mode]
+type = "enum"
+options = ["Manual", "Auto"]
+default = "Manual"
+label = "Selling"
+help = "Manual: junk is sold (and dropped) only when you type /junk sell at a shop. Auto: as soon as an NPC shop opens."
+
+[settings.dry_run]
+type = "bool"
+default = false
+label = "Dry Run"
+help = "Runs sell and drop nothing: each sale and drop is printed in the log instead, at the pace of a real run."
+
+[commands.junk]
+help = "Opens your junk lists."
+args = ""
+forms = [
+  { args = "add [global] <item>", help = "Puts an item on your junk list by its exact name or id; with global, on the list every character shares.", params = [{ name = "item", type = "item" }] },
+  { args = "add [global]", help = "Puts the item the cursor is on on the list." },
+  { args = "drop [global] <item>", help = "Marks an item to be dropped, not sold, by a run: for things no shop buys. /junk add marks it to be sold again.", params = [{ name = "item", type = "item" }] },
+  { args = "drop [global]", help = "The same for the item the cursor is on." },
+  { args = "keep [global] <n> <item>", help = "Keeps that many of an item and sells the rest, adding it to the list if needed. 0 sells all.", params = [{ name = "n", type = "int" }, { name = "item", type = "item" }] },
+  { args = "keep [global] <n>", help = "The same for the item the cursor is on." },
+  { args = "remove [global] <item>", help = "Takes an item off the list.", params = [{ name = "item", type = "item" }] },
+  { args = "sell", help = "Sells your junk to the open NPC shop now, and drops the items marked to drop." },
+  { args = "list", help = "Prints both lists in the log." },
+  { args = "help", help = "Lists the commands." },
+]
