@@ -148,7 +148,7 @@ local function open()
     elements = {
       { type = "list", id = "items", rows = rows(es), height = 12, at = view.at,
         columns = { { title = "Item" }, { title = "Rule", width = 120 }, { title = "List", width = 90 } } },
-      { type = "input", id = "add", label = "Add to your list", text = "", max = 60 },
+      { type = "input", id = "add", label = "Add to the global list", text = "", max = 60 },
     },
   })
   ui.open(WIN)
@@ -246,7 +246,7 @@ ui.on(WIN, function(_, e)
     local id = item_named(text)
     if id then
       ui.update(WIN, "add", { text = "" })
-      add("character", id, nil, false)
+      add("global", id, nil, false)
     end
   end
 end)

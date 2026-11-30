@@ -16,24 +16,26 @@ return {
   ["parse: no words opens the window"] = function()
     T.equal(junk.parse({}), { verb = "window" })
   end,
-  ["parse: add, with and without global and a name"] = function()
-    T.equal(junk.parse(words("add")), { verb = "add", scope = "character" })
-    T.equal(junk.parse(words("add global")), { verb = "add", scope = "global" })
-    T.equal(junk.parse(words("add Bat Wing")), { verb = "add", scope = "character", name = "Bat Wing" })
-    T.equal(junk.parse(words("ADD Global bat wing")), { verb = "add", scope = "global", name = "bat wing" })
-    T.equal(junk.parse(words("drop global Moldy Ring")), { verb = "drop", scope = "global", name = "Moldy Ring" })
-    T.equal(junk.parse(words("drop")), { verb = "drop", scope = "character" })
-    T.equal(junk.parse(words("remove global 922")), { verb = "remove", scope = "global", name = "922" })
+  ["parse: add, with and without local and a name; global is the default spelled out"] = function()
+    T.equal(junk.parse(words("add local")), { verb = "add", scope = "character" })
+    T.equal(junk.parse(words("add")), { verb = "add", scope = "global" })
+    T.equal(junk.parse(words("add local Bat Wing")), { verb = "add", scope = "character", name = "Bat Wing" })
+    T.equal(junk.parse(words("ADD bat wing")), { verb = "add", scope = "global", name = "bat wing" })
+    T.equal(junk.parse(words("drop Moldy Ring")), { verb = "drop", scope = "global", name = "Moldy Ring" })
+    T.equal(junk.parse(words("drop local")), { verb = "drop", scope = "character" })
+    T.equal(junk.parse(words("remove 922")), { verb = "remove", scope = "global", name = "922" })
+    T.equal(junk.parse(words("add Global Bat Wing")), { verb = "add", scope = "global", name = "Bat Wing" })
+    T.equal(junk.parse(words("drop LOCAL Bat Wing")), { verb = "drop", scope = "character", name = "Bat Wing" })
   end,
   ["parse: keep takes a whole count of 0 or more, then a name"] = function()
-    T.equal(junk.parse(words("keep 12 Bat Wing")), { verb = "keep", scope = "character", n = 12, name = "Bat Wing" })
-    T.equal(junk.parse(words("keep global 0")), { verb = "keep", scope = "global", n = 0 })
-    for _, line in ipairs({ "keep", "keep Bat Wing", "keep -1 Bat Wing", "keep 1.5 Bat Wing", "keep global" }) do
+    T.equal(junk.parse(words("keep local 12 Bat Wing")), { verb = "keep", scope = "character", n = 12, name = "Bat Wing" })
+    T.equal(junk.parse(words("keep 0")), { verb = "keep", scope = "global", n = 0 })
+    for _, line in ipairs({ "keep", "keep Bat Wing", "keep -1 Bat Wing", "keep 1.5 Bat Wing", "keep global", "keep local" }) do
       assert(junk.parse(words(line)).error, line .. " should be refused")
     end
   end,
   ["parse: sell, list and help take nothing more; an unknown word is refused"] = function()
-    T.equal(junk.parse(words("sell")), { verb = "sell", scope = "character" })
+    T.equal(junk.parse(words("sell")), { verb = "sell", scope = "global" })
     assert(junk.parse(words("sell global")).error)
     assert(junk.parse(words("sell Bat Wing")).error)
     T.equal(junk.parse(words("bogus")), { error = 'Unknown command "bogus". Try /junk help.' })

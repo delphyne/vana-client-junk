@@ -5,7 +5,9 @@ local M = {}
 M.SCOPES = { "character", "global" }
 
 --------------------------------------------------------------------------------------------------------------------
--- The command: /junk [add | drop | remove | keep | sell | list | help] [global] [<n>] [<name>]
+-- The command: /junk [add | drop | remove | keep | sell | list | help] [local] [<n>] [<name>]
+-- An item goes on the global list unless `local` says the character's (the user's choice, 2026-11-30: it was the
+-- other way round, with `global` the word). `global` is still taken, as the default spelled out.
 --------------------------------------------------------------------------------------------------------------------
 
 local VERBS = { add = true, drop = true, remove = true, keep = true, sell = true, list = true, help = true }
@@ -17,19 +19,20 @@ function M.parse(words)
   if verb == "" then return { verb = "window" } end
   if not VERBS[verb] then return { error = ('Unknown command "%s". Try /junk help.'):format(words[at]) } end
   at = at + 1
-  local out = { verb = verb, scope = "character" }
+  local out = { verb = verb, scope = "global" }
   if verb == "sell" or verb == "list" or verb == "help" then
     if words[at] then return { error = ("/junk %s takes no more words."):format(verb) } end
     return out
   end
-  if (words[at] or ""):lower() == "global" then
-    out.scope = "global"
+  local scope = (words[at] or ""):lower()
+  if scope == "local" or scope == "global" then
+    out.scope = scope == "local" and "character" or "global"
     at = at + 1
   end
   if verb == "keep" then
     local n = tonumber(words[at])
     if not n or n < 0 or n ~= math.floor(n) then
-      return { error = "/junk keep [global] <n> [item]: <n> is how many to keep, 0 or more." }
+      return { error = "/junk keep [local] <n> [item]: <n> is how many to keep, 0 or more." }
     end
     out.n = math.floor(n)
     at = at + 1
