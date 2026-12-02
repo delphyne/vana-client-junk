@@ -18,7 +18,7 @@ local NAMES = { [FIRE] = { "Fire Crystal" }, [WATER] = { "Water Crystal" }, [DAR
   [BAT] = { "Bat Wing", "bat wings" } }
 local function names(id) return NAMES[id] or { "item " .. id } end
 local function name(id) return names(id)[1] end
-local function trade(line) return junk.parse(words("trade " .. line)).entries end
+local function trade(line) return junk.parse_trade(words(line)).entries end
 
 return {
   ["parse: no words opens the window"] = function()
@@ -157,21 +157,21 @@ return {
     T.equal(junk.resolve(index, "0"), {})
     T.equal(junk.resolve(index, "1.5"), {})
   end,
-  ["parse: trade splits at commas, each entry an optional count and an item"] = function()
-    T.equal(junk.parse(words("trade 1 water crystal, 1 fire crystal")), { verb = "trade", entries = {
+  ["parse_trade: entries split at commas, each an optional count and an item; quotes dropped"] = function()
+    local function p(line) return junk.parse_trade(words(line)) end
+    T.equal(p("1 water crystal, 1 fire crystal"), { entries = {
       { n = 1, pattern = "water crystal" }, { n = 1, pattern = "fire crystal" } } })
-    T.equal(junk.parse(words("TRADE *crystal")), { verb = "trade", entries = { { pattern = "*crystal" } } })
-    T.equal(junk.parse(words("trade 12 *crystal,4096")), { verb = "trade", entries = {
-      { n = 12, pattern = "*crystal" }, { pattern = "4096" } } })
-    T.equal(junk.parse(words("trade 3 4096")), { verb = "trade", entries = { { n = 3, pattern = "4096" } } })
-    -- quotes are dropped, around the whole or an entry
-    T.equal(junk.parse(words('trade "*coffer key"')), { verb = "trade", entries = { { pattern = "*coffer key" } } })
-    T.equal(junk.parse(words('trade 2 "fire crystal", "*key"')), { verb = "trade", entries = {
-      { n = 2, pattern = "fire crystal" }, { pattern = "*key" } } })
-    assert(junk.parse(words('trade ""')).error)
-    for _, line in ipairs({ "trade", "trade bat wing,", "trade , bat wing", "trade 0 bat wing", "trade a,,b" }) do
-      assert(junk.parse(words(line)).error, line .. " should be refused")
+    T.equal(p("*crystal"), { entries = { { pattern = "*crystal" } } })
+    T.equal(p("12 *crystal,4096"), { entries = { { n = 12, pattern = "*crystal" }, { pattern = "4096" } } })
+    T.equal(p("3 4096"), { entries = { { n = 3, pattern = "4096" } } })
+    T.equal(p('"*coffer key"'), { entries = { { pattern = "*coffer key" } } })
+    T.equal(p('2 "fire crystal", "*key"'), { entries = { { n = 2, pattern = "fire crystal" }, { pattern = "*key" } } })
+    for _, line in ipairs({ "", '""', "bat wing,", ", bat wing", "0 bat wing", "a,,b" }) do
+      assert(p(line).error, line .. " should be refused")
     end
+  end,
+  ["parse: trade is no longer a /junk verb"] = function()
+    assert(junk.parse(words("trade fire crystal")).error)
   end,
   ["glob: whole names, any case, * any run and ? one letter, other signs as they are"] = function()
     local m = junk.glob("*crystal")
@@ -229,5 +229,38 @@ return {
     T.equal(#p.steps, 7)
     T.equal(junk.words(p.steps, name), "72 Fire Crystal, 1 Dark Crystal")
     T.equal(junk.words(p.left, name), "30 Fire Crystal")
+  end,
+  ["parse_buy: a count, max or all, or none for 1; a lone number is an id; quotes dropped"] = function()
+    local function p(line) return junk.parse_buy(words(line)) end
+    T.equal(p("12 silent oil"), { n = 12, pattern = "silent oil" })
+    T.equal(p("all acheron shield"), { n = "max", pattern = "acheron shield" })
+    T.equal(p("MAX *oil"), { n = "max", pattern = "*oil" })
+    T.equal(p("silent oil"), { n = 1, pattern = "silent oil" })
+    T.equal(p("4096"), { n = 1, pattern = "4096" })
+    T.equal(p("3 4096"), { n = 3, pattern = "4096" })
+    T.equal(p('2 "silent oil"'), { n = 2, pattern = "silent oil" })
+    for _, line in ipairs({ "", "12", "max", "all", "0 silent oil", '""' }) do
+      if line ~= "12" then assert(p(line).error, line .. " should be refused") end
+    end
+    T.equal(p("12"), { n = 1, pattern = "12" })
+  end,
+  ["shop_match: by name, log name, id or glob; one row per item, the cheapest"] = function()
+    local rows = { { index = 1, item = FIRE, price = 10 }, { index = 2, item = WATER, price = 12 },
+      { index = 3, item = BAT, price = 50 }, { index = 4, item = FIRE, price = 8 } }
+    T.equal(junk.shop_match(rows, "fire crystal", names), { { index = 4, item = FIRE, price = 8 } })
+    T.equal(junk.shop_match(rows, "bat wings", names), { { index = 3, item = BAT, price = 50 } })
+    T.equal(junk.shop_match(rows, "4101", names), { { index = 2, item = WATER, price = 12 } })
+    T.equal(#junk.shop_match(rows, "*crystal", names), 2)
+    T.equal(junk.shop_match(rows, "dark crystal", names), {})
+  end,
+  ["buy_step: at most a stack, what the gil pays, what is wanted; a free slot needed"] = function()
+    T.equal({ junk.buy_step(12, 12, 1000, 10, 5) }, { 12 })
+    T.equal({ junk.buy_step(30, 12, 1000, 10, 5) }, { 12 })
+    T.equal({ junk.buy_step(nil, 12, 55, 10, 5) }, { 5 })
+    T.equal({ junk.buy_step(nil, 1, 1000, 10, 5) }, { 1 })
+    T.equal({ junk.buy_step(nil, 12, 9, 10, 5) }, { 0, "gil" })
+    T.equal({ junk.buy_step(nil, 12, 1000, 10, 0) }, { 0, "space" })
+    T.equal({ junk.buy_step(0, 12, 1000, 10, 5) }, { 0, "done" })
+    T.equal({ junk.buy_step(3, 12, 1000, 0, 5) }, { 3 })
   end,
 }

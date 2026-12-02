@@ -1,8 +1,8 @@
 name = "Junk"
-version = "0.3.0"
-description = "Keeps a list of junk items and sells them to an NPC shop (or drops them), on a command or as the shop opens; trades items to an NPC by name or pattern."
+version = "0.5.0"
+description = "Keeps a list of junk items and sells them to an NPC shop (or drops them), on a command or as the shop opens; trades items to an NPC by name or pattern; buys from a shop by name, a count or as many as you can."
 authors = ["delphyne"]
-# actions: the sales and drops of /junk sell, and the trades of /junk trade, sent when you type it (or a macro or key bind runs it).
+# actions: the sales and drops of /junk sell, the trades of /trade and the purchases of /buy, sent when you type it (or a macro or key bind runs it).
 # automation: in Auto mode the sales and drops start from a timer when a shop opens, not from your input.
 # ui.native: /junk add and /junk keep without a name read which item the cursor is on.
 permissions = ["actions", "automation", "ui.native"]
@@ -18,7 +18,7 @@ help = "Manual: junk is sold (and dropped) only when you type /junk sell at a sh
 type = "bool"
 default = false
 label = "Dry Run"
-help = "Runs sell and drop nothing, and /junk trade trades nothing: each sale, drop and trade is printed in the log instead, at the pace of a real run."
+help = "Runs sell and drop nothing, /trade trades nothing and /buy buys nothing: each sale, drop, trade and purchase is printed in the log instead, at the pace of a real run."
 
 [commands.junk]
 help = "Opens your junk lists."
@@ -32,7 +32,14 @@ forms = [
   { args = "keep [local] <n>", help = "The same for the item the cursor is on." },
   { args = "remove [local] <item>", help = "Takes an item off the list.", params = [{ name = "item", type = "item" }] },
   { args = "sell", help = "Sells your junk to the open NPC shop now, and drops the items marked to drop." },
-  { args = "trade [<n>] <item>[, ...]", help = "Trades items to the NPC you target, at most 8 stacks: each item by name, id or a pattern with * (*crystal), with a count (each item it matches) or without (all you hold). /junk trade 1 water crystal, 1 fire crystal." },
   { args = "list", help = "Prints both lists in the log." },
   { args = "help", help = "Lists the commands." },
 ]
+
+[commands.trade]
+help = "Trades items to the NPC you target, at most 8 stacks: each item by name, id or a pattern with * (*crystal), with a count (each item it matches) or without (all you hold). /trade 1 water crystal, 1 fire crystal."
+args = "[<n>] <item>[, ...]"
+
+[commands.buy]
+help = "Buys from the open NPC shop: one item by name, id or a pattern with * (it must match only one: the matches are listed with their ids). A count, or max (or all) for as many as your gil and inventory allow; none buys 1. /buy 12 silent oil."
+args = "[<n> | max] <item>"

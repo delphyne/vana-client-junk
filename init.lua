@@ -1,5 +1,5 @@
--- Junk: a list of items to sell to NPC shops (or to drop), on /junk sell or as a shop opens; and /junk trade, which
--- hands items to the targeted NPC.
+-- Junk: a list of items to sell to NPC shops (or to drop), on /junk sell or as a shop opens; /trade, which hands
+-- items to the targeted NPC; and /buy, which buys from the open NPC shop.
 --
 -- The command's words, the lists, what a run sells and the name matching live in lib/junk.lua (plain Lua, tested
 -- under test/); this file is the glue to the client: storage for the two lists, res.name for the item names,
@@ -318,7 +318,7 @@ local function sell(quiet)
 end
 
 --------------------------------------------------------------------------------------------------------------------
--- /junk trade: items handed to the targeted NPC, by name or glob, 8 stacks at most. It goes by what you hold, not by
+-- /trade: items handed to the targeted NPC, by name or glob, 8 stacks at most. It goes by what you hold, not by
 -- the lists.
 --------------------------------------------------------------------------------------------------------------------
 
@@ -359,6 +359,120 @@ local function trade(entries)
     say(("A trade holds %d stacks; not in this one: %s."):format(junk.TRADE_SLOTS, junk.words(plan.left, name_of)))
   end
 end
+
+--------------------------------------------------------------------------------------------------------------------
+-- /buy: one item from the open NPC shop. A purchase is at most a stack and needs a free slot (as the shop's own
+-- quantity window), so a larger buy is several, PACE apart. Each is sized from the gil, the free slots and what is
+-- held as they are then, and counted by what arrives in the bag: the server decides what is sold.
+--------------------------------------------------------------------------------------------------------------------
+
+-- How long to wait for a purchase to show in the bag before taking it as refused.
+local ARRIVE = 3
+
+local function held(id)
+  local n = 0
+  for _, it in ipairs(game.items(INVENTORY)) do
+    if it.id == id then n = n + it.count end
+  end
+  return n
+end
+
+local function free_slots()
+  return math.max(0, (game.bag_size(INVENTORY) or 0) - #game.items(INVENTORY))
+end
+
+local WHY = { space = "your inventory is full", gil = "out of gil" }
+
+local function buy(c)
+  if running then
+    say("A sell or buy run is already going.")
+    return
+  end
+  local rows = game.shop()
+  if not rows then
+    -- An exchange run by an event (Sparks, Unity, ...) shows a menu, not the shop window /buy works through.
+    local ev = game.event()
+    if ev and ev.menu then
+      say("This is an event menu (such as a Sparks exchange), not an NPC shop window: /buy cannot buy here.")
+    else
+      say("Open an NPC shop first.")
+    end
+    return
+  end
+  local found = junk.shop_match(rows, c.pattern, names_for)
+  if #found == 0 then
+    say(('This shop sells no "%s".'):format(c.pattern))
+    return
+  end
+  if #found > 1 then
+    local parts = {}
+    for i, r in ipairs(found) do parts[i] = ("%s (id %d, %d gil)"):format(name_of(r.item), r.item, r.price) end
+    say(('"%s" matches %d items: %s. Name one, or buy by id.'):format(c.pattern, #found, table.concat(parts, ", ")))
+    return
+  end
+  local row = found[1]
+  local id, name = row.item, name_of(row.item)
+  local r = res.item(id)
+  local stack = r and r.stack or 1
+  local want = c.n ~= "max" and c.n or nil
+  local dry = settings.get("dry_run")
+  -- A dry run counts its own gil and slots, since nothing changes.
+  local gil, free = game.gil(), free_slots()
+  local start_gil, start_held = gil, held(id)
+  local bought, why, purchases = 0, nil, 0
+  running = true
+  local ok, err = pcall(function()
+    while true do
+      if not game.shop() then
+        why = "the shop closed"
+        break
+      end
+      if not dry then gil, free = game.gil(), free_slots() end
+      local n, reason = junk.buy_step(want and want - bought, stack, gil, row.price, free)
+      if n == 0 then
+        why = WHY[reason]
+        break
+      end
+      if purchases > 0 then sleep(PACE) end
+      purchases = purchases + 1
+      if dry then
+        say(("Dry run: would buy %d %s for %d gil."):format(n, name, n * row.price))
+        bought, gil, free = bought + n, gil - n * row.price, free - 1
+      else
+        actions.buy(row.index, n)
+        local waited = 0
+        while held(id) - start_held <= bought and waited < ARRIVE do
+          sleep(0.25)
+          waited = waited + 0.25
+        end
+        local now = held(id) - start_held
+        if now <= bought then
+          why = "the shop sold nothing more"
+          break
+        end
+        bought = now
+      end
+    end
+  end)
+  running = false
+  local spent = dry and (start_gil - gil) or (start_gil - game.gil())
+  local line
+  if bought == 0 then
+    line = ("Bought no %s%s."):format(name, why and (": " .. why) or "")
+  else
+    local short = not want or bought < want
+    local of = want and bought < want and ("%d of %d"):format(bought, want) or tostring(bought)
+    line = ("%s %s %s for %d gil%s."):format(dry and "Dry run: would have bought" or "Bought", of, name, spent,
+      short and why and ("; " .. why) or "")
+  end
+  say(line)
+  if not ok then error(err, 0) end
+end
+
+commands.register("buy", function(...)
+  local c = junk.parse_buy({ ... })
+  if c.error then say(c.error) else buy(c) end
+end)
 
 --------------------------------------------------------------------------------------------------------------------
 -- Auto mode: a timer that sees a shop open. Manual mode has no timer at all.
@@ -414,8 +528,6 @@ commands.register("junk", function(...)
     print_lists()
   elseif c.verb == "sell" then
     sell(false)
-  elseif c.verb == "trade" then
-    trade(c.entries)
   else
     local id
     if c.name then id = item_named(c.name) else id = item_highlighted() end
@@ -428,4 +540,9 @@ commands.register("junk", function(...)
       add(c.scope, id, nil, c.verb == "drop")
     end
   end
+end)
+
+commands.register("trade", function(...)
+  local c = junk.parse_trade({ ... })
+  if c.error then say(c.error) else trade(c.entries) end
 end)

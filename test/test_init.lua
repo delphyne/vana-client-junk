@@ -3,7 +3,8 @@
 local T = require("test.t")
 
 local NAMES = { [17] = "Ash Log", [922] = "Bat Wing", [4096] = "Fire Crystal", [100] = "Ring", [101] = "Ring",
-  [555] = "Moldy Ring" }
+  [555] = "Moldy Ring", [4097] = "Ice Crystal", [12345] = "Acheron Shield", [5555] = "Silent Oil" }
+local STACK = { [4096] = 12, [4097] = 12, [5555] = 12, [922] = 12 }
 -- Moldy Ring is Rare, Ex and NoSale.
 local FLAGS = { [555] = 0xD000, [17] = 0x8000 }
 
@@ -16,7 +17,8 @@ end
 local function client(opts)
   opts = opts or {}
   local c = {
-    lines = {}, sold = {}, dropped = {}, traded = {}, target = opts.target, sleeps = {}, saves = 0, timers = {}, next_timer = 0, windows = {}, open = {}, updates = {},
+    lines = {}, sold = {}, dropped = {}, traded = {}, bought = {}, target = opts.target, gil = opts.gil or 0,
+    bag_size = opts.bag_size or 80, sleeps = {}, saves = 0, timers = {}, next_timer = 0, windows = {}, open = {}, updates = {},
     settings = opts.settings or {}, character = opts.character or {}, account = opts.account or {},
     items = opts.items or {}, shop = opts.shop, held = {},
   }
@@ -39,17 +41,33 @@ local function client(opts)
     }),
     res = {
       name = function(kind, id) return kind == "item" and NAMES[id] or nil end,
-      item = function(id) return NAMES[id] and { name = NAMES[id], flags = FLAGS[id] or 0 } or nil end,
+      item = function(id) return NAMES[id] and { name = NAMES[id], flags = FLAGS[id] or 0, stack = STACK[id] or 1 } or nil end,
     },
     game = {
       shop = function() return c.shop end,
       items = function(bag) return bag == 0 and c.items or {} end,
       find_items = function(name) return c.held[name:lower()] or {} end,
       target = function() return c.target end,
+      gil = function() return c.gil end,
+      event = function() return c.event end,
+      bag_size = function(bag) return bag == 0 and c.bag_size or 0 end,
     },
     actions = {
       sell = function(slot, count) c.sold[#c.sold + 1] = { slot = slot, count = count } end,
       drop = function(slot) c.dropped[#c.dropped + 1] = slot end,
+      -- The server's answer at once: the stack in a new slot and the gil taken, unless `refuse_buy`.
+      buy = function(row, count)
+        c.bought[#c.bought + 1] = { row = row, count = count }
+        if c.refuse_buy then return end
+        local r
+        for _, x in ipairs(c.shop) do
+          if x.index == row then r = x end
+        end
+        local slot = 0
+        for _, it in ipairs(c.items) do slot = math.max(slot, it.slot) end
+        c.items[#c.items + 1] = item(slot + 1, r.item, count)
+        c.gil = c.gil - r.price * count
+      end,
       trade = function(npc, items)
         if c.trade_error then error(c.trade_error, 0) end
         c.traded[#c.traded + 1] = { npc = npc, items = items }
@@ -96,6 +114,16 @@ local function client(opts)
     registered.junk(table.unpack(words))
     return c.lines
   end
+  -- /trade <line>, /buy <line>: the lines it printed.
+  local function cmd(name, line)
+    c.lines = {}
+    local words = {}
+    for w in (line or ""):gmatch("%S+") do words[#words + 1] = w end
+    registered[name](table.unpack(words))
+    return c.lines
+  end
+  function c.trade(line) return cmd("trade", line) end
+  function c.buy(line) return cmd("buy", line) end
   function c.set(key, value)
     c.settings[key] = value
     handlers.settings_changed(key, value)
@@ -428,31 +456,74 @@ return {
   ["trade hands the named items to the targeted NPC, in one trade"] = function()
     local c = client({ items = { item(1, 4096, 12), item(2, 922, 5), item(3, 4096, 2) },
       target = { id = 0x110f801, name = "Apururu", kind = "npc" } })
-    T.equal(c.run("trade 1 fire crystal, 2 bat wing"), { "[junk] Traded 1 Fire Crystal, 2 Bat Wing to Apururu." })
+    T.equal(c.trade("1 fire crystal, 2 bat wing"), { "[junk] Traded 1 Fire Crystal, 2 Bat Wing to Apururu." })
     T.equal(c.traded, { { npc = 0x110f801, items = { { slot = 3, count = 1 }, { slot = 2, count = 2 } } } })
   end,
   ["trade: no NPC targeted, too few held, the client refusing, and a dry run trade nothing"] = function()
     local npc = { id = 7, name = "Apururu", kind = "npc" }
     local c = client({ items = { item(1, 4096, 12) } })
-    T.equal(c.run("trade fire crystal"), { "[junk] Target the NPC to trade to first." })
+    T.equal(c.trade("fire crystal"), { "[junk] Target the NPC to trade to first." })
     c.target = { id = 8, name = "Rabbit", kind = "mob" }
-    T.equal(c.run("trade fire crystal"), { "[junk] Target the NPC to trade to first." })
+    T.equal(c.trade("fire crystal"), { "[junk] Target the NPC to trade to first." })
     c.target = npc
-    T.equal(c.run("trade 13 fire crystal"),
+    T.equal(c.trade("13 fire crystal"),
       { "[junk] You have only 12 Fire Crystal (free to trade), not 13. Nothing traded." })
     c.trade_error = "actions.trade: too far away"
-    T.equal(c.run("trade fire crystal"), { "[junk] Could not trade: too far away." })
+    T.equal(c.trade("fire crystal"), { "[junk] Could not trade: too far away." })
     c.trade_error = nil
     c.set("dry_run", true)
-    T.equal(c.run("trade *crystal"), { "[junk] Dry run: would trade 12 Fire Crystal to Apururu." })
+    T.equal(c.trade("*crystal"), { "[junk] Dry run: would trade 12 Fire Crystal to Apururu." })
     T.equal(c.traded, {})
   end,
   ["trade says what did not fit in the 8 places"] = function()
     local bag = {}
     for i = 1, 9 do bag[i] = item(i, 4096, 12) end
     local c = client({ items = bag, target = { id = 7, name = "Apururu", kind = "npc" } })
-    T.equal(c.run("trade *crystal"), { "[junk] Traded 96 Fire Crystal to Apururu.",
+    T.equal(c.trade("*crystal"), { "[junk] Traded 96 Fire Crystal to Apururu.",
       "[junk] A trade holds 8 stacks; not in this one: 12 Fire Crystal." })
     T.equal(#c.traded[1].items, 8)
+  end,
+  ["buy 12 silent oil: one purchase of 12"] = function()
+    local c = client({ gil = 1000, shop = { { index = 1, item = 5555, price = 20 }, { index = 2, item = 4096, price = 9 } } })
+    T.equal(c.buy("12 silent oil"), { "[junk] Bought 12 Silent Oil for 240 gil." })
+    T.equal(c.bought, { { row = 1, count = 12 } })
+    T.equal(c.gil, 760)
+  end,
+  ["buy 30: a stack at a time, PACE apart"] = function()
+    local c = client({ gil = 1000, shop = { { index = 1, item = 5555, price = 20 } } })
+    T.equal(c.buy("30 silent oil"), { "[junk] Bought 30 Silent Oil for 600 gil." })
+    T.equal(c.bought, { { row = 1, count = 12 }, { row = 1, count = 12 }, { row = 1, count = 6 } })
+    T.equal(c.sleeps, { 1.5, 1.5 })
+  end,
+  ["buy all: until the gil or the inventory runs out"] = function()
+    local c = client({ gil = 2500, bag_size = 80, shop = { { index = 3, item = 12345, price = 1000 } } })
+    T.equal(c.buy("all acheron shield"), { "[junk] Bought 2 Acheron Shield for 2000 gil; out of gil." })
+    T.equal(c.bought, { { row = 3, count = 1 }, { row = 3, count = 1 } })
+    local full = {}
+    for i = 1, 78 do full[i] = item(i, 17, 1) end
+    c = client({ gil = 100000, bag_size = 80, items = full, shop = { { index = 3, item = 12345, price = 1000 } } })
+    T.equal(c.buy("max acheron shield"), { "[junk] Bought 2 Acheron Shield for 2000 gil; your inventory is full." })
+  end,
+  ["buy: several matches are listed with their ids; nothing matched; no shop; too little gil; refused"] = function()
+    local shop = { { index = 1, item = 4096, price = 9 }, { index = 2, item = 4097, price = 9 } }
+    local c = client({ gil = 5, shop = shop })
+    T.equal(c.buy("*crystal"), { '[junk] "*crystal" matches 2 items: Fire Crystal (id 4096, 9 gil), Ice Crystal (id 4097, 9 gil). Name one, or buy by id.' })
+    T.equal(c.buy("silent oil"), { '[junk] This shop sells no "silent oil".' })
+    T.equal(c.buy("4097"), { "[junk] Bought no Ice Crystal: out of gil." })
+    c.gil = 100
+    c.refuse_buy = true
+    T.equal(c.buy("3 4097"), { "[junk] Bought no Ice Crystal: the shop sold nothing more." })
+    c.shop = nil
+    T.equal(c.buy("fire crystal"), { "[junk] Open an NPC shop first." })
+    T.equal(c.buy("12"), { "[junk] Open an NPC shop first." })
+    c.event = { menu = { question = "Which?", options = { "Shields" }, cursor = 1 } }
+    T.equal(c.buy("acheron shield"),
+      { "[junk] This is an event menu (such as a Sparks exchange), not an NPC shop window: /buy cannot buy here." })
+  end,
+  ["buy in a dry run buys nothing and counts its own gil"] = function()
+    local c = client({ gil = 50, settings = { dry_run = true }, shop = { { index = 1, item = 5555, price = 20 } } })
+    T.equal(c.buy("max silent oil"), { "[junk] Dry run: would buy 2 Silent Oil for 40 gil.",
+      "[junk] Dry run: would have bought 2 Silent Oil for 40 gil; out of gil." })
+    T.equal(c.bought, {})
   end,
 }

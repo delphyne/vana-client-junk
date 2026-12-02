@@ -5,47 +5,20 @@ local M = {}
 M.SCOPES = { "character", "global" }
 
 --------------------------------------------------------------------------------------------------------------------
--- The command: /junk [add | drop | remove | keep | sell | list | help] [local] [<n>] [<name>],
--- and /junk trade [<n>] <item>[, [<n>] <item> ...]
+-- The command: /junk [add | drop | remove | keep | sell | list | help] [local] [<n>] [<name>]
 -- An item goes on the global list unless `local` says the character's (the user's choice, 2026-11-30: it was the
 -- other way round, with `global` the word). `global` is still taken, as the default spelled out.
 --------------------------------------------------------------------------------------------------------------------
 
-local VERBS = { add = true, drop = true, remove = true, keep = true, sell = true, list = true, help = true,
-  trade = true }
+local VERBS = { add = true, drop = true, remove = true, keep = true, sell = true, list = true, help = true }
 
-local TRADE_USAGE = "/junk trade [<n>] <item>[, [<n>] <item> ...]"
-
--- The words after /junk trade as a list of { n, pattern }: entries split at commas, each an optional count (nil:
--- all you hold) and an item's name, id or glob. Or { error = "..." }.
-local function parse_trade(text)
-  local entries = {}
-  for raw in (text .. ","):gmatch("([^,]*),") do
-    local part = raw:match("^%s*(.-)%s*$")
-    if part == "" then return { error = TRADE_USAGE .. ": an item is missing between two commas, or at the end." } end
-    local n, pattern = part:match("^(%d+)%s+(.+)$")
-    if not n then pattern = part end -- (a number alone is an item's id)
-    n = n and tonumber(n)
-    if n and n < 1 then return { error = ("%s: the count of %s must be 1 or more."):format(TRADE_USAGE, pattern) } end
-    entries[#entries + 1] = { n = n, pattern = pattern }
-  end
-  return { verb = "trade", entries = entries }
-end
-
--- The words typed after /junk as { verb, scope, n, name } (trade: { verb, entries }), or { error = "..." }. No
--- words: verb "window".
+-- The words typed after /junk as { verb, scope, n, name }, or { error = "..." }. No words: verb "window".
 function M.parse(words)
   local at = 1
   local verb = (words[at] or ""):lower()
   if verb == "" then return { verb = "window" } end
   if not VERBS[verb] then return { error = ('Unknown command "%s". Try /junk help.'):format(words[at]) } end
   at = at + 1
-  if verb == "trade" then
-    -- Quotes are dropped: the client splits at spaces and keeps them, and no item's name has one.
-    local text = table.concat(words, " ", at):gsub('"', ""):match("^%s*(.-)%s*$")
-    if text == "" then return { error = TRADE_USAGE .. ": name what to trade." } end
-    return parse_trade(text)
-  end
   local out = { verb = verb, scope = "global" }
   if verb == "sell" or verb == "list" or verb == "help" then
     if words[at] then return { error = ("/junk %s takes no more words."):format(verb) } end
@@ -249,6 +222,27 @@ end
 
 M.TRADE_SLOTS = 8
 
+local TRADE_USAGE = "/trade [<n>] <item>[, [<n>] <item> ...]"
+
+-- The words typed after /trade as { entries = { { n, pattern } ... } }, or { error = "..." }: entries split at
+-- commas, each an optional count (nil: all you hold) and an item's name, id or glob. Quotes are dropped: the client
+-- passes a mod's command its words split at spaces with the quotes kept, and no item's name has one.
+function M.parse_trade(words)
+  local text = table.concat(words, " "):gsub('"', ""):match("^%s*(.-)%s*$")
+  if text == "" then return { error = TRADE_USAGE .. ": name what to trade." } end
+  local entries = {}
+  for raw in (text .. ","):gmatch("([^,]*),") do
+    local part = raw:match("^%s*(.-)%s*$")
+    if part == "" then return { error = TRADE_USAGE .. ": an item is missing between two commas, or at the end." } end
+    local n, pattern = part:match("^(%d+)%s+(.+)$")
+    if not n then pattern = part end -- (a number alone is an item's id)
+    n = n and tonumber(n)
+    if n and n < 1 then return { error = ("%s: the count of %s must be 1 or more."):format(TRADE_USAGE, pattern) } end
+    entries[#entries + 1] = { n = n, pattern = pattern }
+  end
+  return { entries = entries }
+end
+
 -- A function telling whether a name matches a typed pattern, any case: the whole name, `*` standing for any run of
 -- letters (none included) and `?` for one.
 function M.glob(pattern)
@@ -384,6 +378,72 @@ function M.words(list, name_of)
   local parts = {}
   for _, id in ipairs(order) do parts[#parts + 1] = ("%d %s"):format(total[id], name_of(id)) end
   return table.concat(parts, ", ")
+end
+
+--------------------------------------------------------------------------------------------------------------------
+-- /buy: one item from the open NPC shop, a count of it or as many as gil and the bag allow
+--------------------------------------------------------------------------------------------------------------------
+
+local BUY_USAGE = "/buy [<n> | max] <item>"
+
+-- The words typed after /buy as { n, pattern }, `n` a count of 1 or more or "max" (also typed "all"); no count is
+-- 1. A lone number is an item id. Quotes are dropped, as for /trade. Or { error = "..." }.
+function M.parse_buy(words)
+  local text = table.concat(words, " "):gsub('"', ""):match("^%s*(.-)%s*$")
+  local first, rest = text:match("^(%S+)%s+(.+)$")
+  local n = 1
+  if first and (first:lower() == "max" or first:lower() == "all") then
+    n, text = "max", rest
+  elseif first and first:match("^%d+$") then
+    n, text = tonumber(first), rest
+    if n < 1 then return { error = BUY_USAGE .. ": the count must be 1 or more." } end
+  end
+  if text == "" or text:lower() == "max" or text:lower() == "all" then
+    return { error = BUY_USAGE .. ": name the item." }
+  end
+  return { n = n, pattern = text }
+end
+
+-- The shop's rows (the client's: index, item, price) for a typed name, id or glob, as `trade_plan` matches names:
+-- one row per item, its cheapest. A list, in the shop's order.
+function M.shop_match(rows, pattern, names)
+  local id_typed = tonumber(pattern)
+  local matches = M.glob(pattern)
+  local out, at = {}, {}
+  for _, r in ipairs(rows) do
+    local hit = id_typed == r.item
+    if not hit and not id_typed then
+      for _, n in ipairs(names(r.item)) do
+        if matches(n) then
+          hit = true
+          break
+        end
+      end
+    end
+    if hit then
+      local k = at[r.item]
+      if not k then
+        out[#out + 1] = r
+        at[r.item] = #out
+      elseif r.price < out[k].price then
+        out[k] = r
+      end
+    end
+  end
+  return out
+end
+
+-- How many the next purchase asks for: at most a stack (the shop's quantity window goes no higher), what the gil
+-- pays for, and what is still wanted (nil: no limit). 0 and the reason when none can be bought: "space" (a purchase
+-- needs a free inventory slot), "gil" or "done".
+function M.buy_step(want, stack, gil, price, free)
+  if want and want <= 0 then return 0, "done" end
+  if free < 1 then return 0, "space" end
+  local n = math.max(1, stack or 1)
+  if price > 0 then n = math.min(n, gil // price) end
+  if want then n = math.min(n, want) end
+  if n < 1 then return 0, "gil" end
+  return n
 end
 
 return M
