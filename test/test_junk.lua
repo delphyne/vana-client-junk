@@ -164,6 +164,11 @@ return {
     T.equal(junk.parse(words("trade 12 *crystal,4096")), { verb = "trade", entries = {
       { n = 12, pattern = "*crystal" }, { pattern = "4096" } } })
     T.equal(junk.parse(words("trade 3 4096")), { verb = "trade", entries = { { n = 3, pattern = "4096" } } })
+    -- quotes are dropped, around the whole or an entry
+    T.equal(junk.parse(words('trade "*coffer key"')), { verb = "trade", entries = { { pattern = "*coffer key" } } })
+    T.equal(junk.parse(words('trade 2 "fire crystal", "*key"')), { verb = "trade", entries = {
+      { n = 2, pattern = "fire crystal" }, { pattern = "*key" } } })
+    assert(junk.parse(words('trade ""')).error)
     for _, line in ipairs({ "trade", "trade bat wing,", "trade , bat wing", "trade 0 bat wing", "trade a,,b" }) do
       assert(junk.parse(words(line)).error, line .. " should be refused")
     end

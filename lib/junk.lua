@@ -41,7 +41,8 @@ function M.parse(words)
   if not VERBS[verb] then return { error = ('Unknown command "%s". Try /junk help.'):format(words[at]) } end
   at = at + 1
   if verb == "trade" then
-    local text = table.concat(words, " ", at):match("^%s*(.-)%s*$")
+    -- Quotes are dropped: the client splits at spaces and keeps them, and no item's name has one.
+    local text = table.concat(words, " ", at):gsub('"', ""):match("^%s*(.-)%s*$")
     if text == "" then return { error = TRADE_USAGE .. ": name what to trade." } end
     return parse_trade(text)
   end
