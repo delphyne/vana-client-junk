@@ -16,7 +16,7 @@ end
 local function client(opts)
   opts = opts or {}
   local c = {
-    lines = {}, sold = {}, dropped = {}, sleeps = {}, saves = 0, timers = {}, next_timer = 0, windows = {}, open = {}, updates = {},
+    lines = {}, sold = {}, dropped = {}, traded = {}, target = opts.target, sleeps = {}, saves = 0, timers = {}, next_timer = 0, windows = {}, open = {}, updates = {},
     settings = opts.settings or {}, character = opts.character or {}, account = opts.account or {},
     items = opts.items or {}, shop = opts.shop, held = {},
   }
@@ -45,10 +45,15 @@ local function client(opts)
       shop = function() return c.shop end,
       items = function(bag) return bag == 0 and c.items or {} end,
       find_items = function(name) return c.held[name:lower()] or {} end,
+      target = function() return c.target end,
     },
     actions = {
       sell = function(slot, count) c.sold[#c.sold + 1] = { slot = slot, count = count } end,
       drop = function(slot) c.dropped[#c.dropped + 1] = slot end,
+      trade = function(npc, items)
+        if c.trade_error then error(c.trade_error, 0) end
+        c.traded[#c.traded + 1] = { npc = npc, items = items }
+      end,
     },
     sleep = function(s)
       if s >= 1 then c.sleeps[#c.sleeps + 1] = s end
@@ -419,5 +424,35 @@ return {
     T.equal(c.cells(), { "Bat Wing | sell all | Global" })
     T.equal(c.updates[1], { element = "add", fields = { text = "" } })
     T.equal(c.type("dragon"), { '[junk] No item is called "dragon". Give its exact name or its id.' })
+  end,
+  ["trade hands the named items to the targeted NPC, in one trade"] = function()
+    local c = client({ items = { item(1, 4096, 12), item(2, 922, 5), item(3, 4096, 2) },
+      target = { id = 0x110f801, name = "Apururu", kind = "npc" } })
+    T.equal(c.run("trade 1 fire crystal, 2 bat wing"), { "[junk] Traded 1 Fire Crystal, 2 Bat Wing to Apururu." })
+    T.equal(c.traded, { { npc = 0x110f801, items = { { slot = 3, count = 1 }, { slot = 2, count = 2 } } } })
+  end,
+  ["trade: no NPC targeted, too few held, the client refusing, and a dry run trade nothing"] = function()
+    local npc = { id = 7, name = "Apururu", kind = "npc" }
+    local c = client({ items = { item(1, 4096, 12) } })
+    T.equal(c.run("trade fire crystal"), { "[junk] Target the NPC to trade to first." })
+    c.target = { id = 8, name = "Rabbit", kind = "mob" }
+    T.equal(c.run("trade fire crystal"), { "[junk] Target the NPC to trade to first." })
+    c.target = npc
+    T.equal(c.run("trade 13 fire crystal"),
+      { "[junk] You have only 12 Fire Crystal (free to trade), not 13. Nothing traded." })
+    c.trade_error = "actions.trade: too far away"
+    T.equal(c.run("trade fire crystal"), { "[junk] Could not trade: too far away." })
+    c.trade_error = nil
+    c.set("dry_run", true)
+    T.equal(c.run("trade *crystal"), { "[junk] Dry run: would trade 12 Fire Crystal to Apururu." })
+    T.equal(c.traded, {})
+  end,
+  ["trade says what did not fit in the 8 places"] = function()
+    local bag = {}
+    for i = 1, 9 do bag[i] = item(i, 4096, 12) end
+    local c = client({ items = bag, target = { id = 7, name = "Apururu", kind = "npc" } })
+    T.equal(c.run("trade *crystal"), { "[junk] Traded 96 Fire Crystal to Apururu.",
+      "[junk] A trade holds 8 stacks; not in this one: 12 Fire Crystal." })
+    T.equal(#c.traded[1].items, 8)
   end,
 }

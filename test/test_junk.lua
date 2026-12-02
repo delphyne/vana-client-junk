@@ -12,6 +12,14 @@ local function item(slot, id, count, locked)
   return { bag = 0, slot = slot, id = id, count = count, locked = locked or 0 }
 end
 
+-- Items for the trade tests: their names and log names.
+local FIRE, WATER, DARK, BAT = 4096, 4101, 4103, 922
+local NAMES = { [FIRE] = { "Fire Crystal" }, [WATER] = { "Water Crystal" }, [DARK] = { "Dark Crystal" },
+  [BAT] = { "Bat Wing", "bat wings" } }
+local function names(id) return NAMES[id] or { "item " .. id } end
+local function name(id) return names(id)[1] end
+local function trade(line) return junk.parse(words("trade " .. line)).entries end
+
 return {
   ["parse: no words opens the window"] = function()
     T.equal(junk.parse({}), { verb = "window" })
@@ -148,5 +156,73 @@ return {
     T.equal(junk.resolve(index, "4096"), { 4096 })
     T.equal(junk.resolve(index, "0"), {})
     T.equal(junk.resolve(index, "1.5"), {})
+  end,
+  ["parse: trade splits at commas, each entry an optional count and an item"] = function()
+    T.equal(junk.parse(words("trade 1 water crystal, 1 fire crystal")), { verb = "trade", entries = {
+      { n = 1, pattern = "water crystal" }, { n = 1, pattern = "fire crystal" } } })
+    T.equal(junk.parse(words("TRADE *crystal")), { verb = "trade", entries = { { pattern = "*crystal" } } })
+    T.equal(junk.parse(words("trade 12 *crystal,4096")), { verb = "trade", entries = {
+      { n = 12, pattern = "*crystal" }, { pattern = "4096" } } })
+    T.equal(junk.parse(words("trade 3 4096")), { verb = "trade", entries = { { n = 3, pattern = "4096" } } })
+    for _, line in ipairs({ "trade", "trade bat wing,", "trade , bat wing", "trade 0 bat wing", "trade a,,b" }) do
+      assert(junk.parse(words(line)).error, line .. " should be refused")
+    end
+  end,
+  ["glob: whole names, any case, * any run and ? one letter, other signs as they are"] = function()
+    local m = junk.glob("*crystal")
+    assert(m("Fire Crystal") and m("crystal") and not m("Crystal Ball") and not m(nil))
+    assert(junk.glob("fire crystal")("FIRE CRYSTAL") and not junk.glob("fire")("Fire Crystal"))
+    assert(junk.glob("h?.*")("Hi. Potion") and not junk.glob("h?.*")("Hip"))
+    assert(junk.glob("hi-potion +1")("Hi-Potion +1") and junk.glob("50% off")("50% off"))
+    assert(junk.glob("*")("anything"))
+  end,
+  ["trade plan: the example, one of each, smallest stacks first, locked stacks never"] = function()
+    local bag = { item(1, WATER, 12), item(2, FIRE, 12), item(3, FIRE, 5), item(4, WATER, 3, 1) }
+    local p = junk.trade_plan(bag, trade("1 water crystal, 1 fire crystal"), names, name)
+    T.equal(p, { steps = { { slot = 1, id = WATER, count = 1 }, { slot = 3, id = FIRE, count = 1 } }, left = {} })
+    T.equal(junk.words(p.steps, name), "1 Water Crystal, 1 Fire Crystal")
+  end,
+  ["trade plan: no count trades every free stack; a count spans stacks; a glob each item it matches"] = function()
+    local bag = { item(1, FIRE, 12), item(2, FIRE, 5), item(3, BAT, 4), item(4, DARK, 7) }
+    T.equal(junk.trade_plan(bag, trade("fire crystal"), names, name).steps,
+      { { slot = 2, id = FIRE, count = 5 }, { slot = 1, id = FIRE, count = 12 } })
+    T.equal(junk.trade_plan(bag, trade("8 fire crystal"), names, name).steps,
+      { { slot = 2, id = FIRE, count = 5 }, { slot = 1, id = FIRE, count = 3 } })
+    T.equal(junk.trade_plan(bag, trade("2 *CRYSTAL"), names, name).steps,
+      { { slot = 2, id = FIRE, count = 2 }, { slot = 4, id = DARK, count = 2 } })
+    T.equal(junk.trade_plan(bag, trade("2 4096"), names, name).steps, { { slot = 2, id = FIRE, count = 2 } })
+    -- the log name counts too
+    T.equal(junk.trade_plan(bag, trade("bat wings"), names, name).steps, { { slot = 3, id = BAT, count = 4 } })
+  end,
+  ["trade plan: too few, or none, refuses the whole trade"] = function()
+    local bag = { item(1, FIRE, 5), item(2, WATER, 1) }
+    T.equal(junk.trade_plan(bag, trade("1 fire crystal, 2 water crystal"), names, name),
+      { error = "You have only 1 Water Crystal (free to trade), not 2." })
+    T.equal(junk.trade_plan(bag, trade("fire crystal, dark crystal"), names, name),
+      { error = 'You have no "dark crystal" free to trade.' })
+    T.equal(junk.trade_plan(bag, trade("*wing"), names, name), { error = 'You have no "*wing" free to trade.' })
+    T.equal(junk.trade_plan({ item(1, FIRE, 5, 1) }, trade("fire crystal"), names, name),
+      { error = 'You have no "fire crystal" free to trade.' })
+  end,
+  ["trade plan: two entries for one item share its stacks, and a slot named twice is one place"] = function()
+    local bag = { item(1, FIRE, 5) }
+    T.equal(junk.trade_plan(bag, trade("2 fire crystal, 3 *crystal"), names, name),
+      { steps = { { slot = 1, id = FIRE, count = 5 } }, left = {} })
+    T.equal(junk.trade_plan(bag, trade("2 fire crystal, 4 *crystal"), names, name),
+      { error = "You have only 3 Fire Crystal (free to trade), not 4." })
+  end,
+  ["trade plan: 8 places; an item with no count trades the stacks that fit, one with a count all or none"] = function()
+    local bag = {}
+    for i = 1, 10 do bag[i] = item(i, FIRE, 12) end
+    bag[11] = item(11, WATER, 12)
+    bag[12] = item(12, DARK, 1)
+    local p = junk.trade_plan(bag, trade("*crystal"), names, name)
+    T.equal(#p.steps, 8)
+    T.equal(junk.words(p.left, name), "24 Fire Crystal, 12 Water Crystal, 1 Dark Crystal")
+    -- a count of 30 needs 3 places: it does not fit after 6, so it waits; the Dark Crystal after it still goes
+    p = junk.trade_plan(bag, trade("72 fire crystal, 30 fire crystal, 1 dark crystal"), names, name)
+    T.equal(#p.steps, 7)
+    T.equal(junk.words(p.steps, name), "72 Fire Crystal, 1 Dark Crystal")
+    T.equal(junk.words(p.left, name), "30 Fire Crystal")
   end,
 }

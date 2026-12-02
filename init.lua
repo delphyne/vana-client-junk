@@ -1,4 +1,5 @@
--- Junk: a list of items to sell to NPC shops (or to drop), on /junk sell or as a shop opens.
+-- Junk: a list of items to sell to NPC shops (or to drop), on /junk sell or as a shop opens; and /junk trade, which
+-- hands items to the targeted NPC.
 --
 -- The command's words, the lists, what a run sells and the name matching live in lib/junk.lua (plain Lua, tested
 -- under test/); this file is the glue to the client: storage for the two lists, res.name for the item names,
@@ -317,6 +318,49 @@ local function sell(quiet)
 end
 
 --------------------------------------------------------------------------------------------------------------------
+-- /junk trade: items handed to the targeted NPC, by name or glob, 8 stacks at most. It goes by what you hold, not by
+-- the lists.
+--------------------------------------------------------------------------------------------------------------------
+
+-- The names an item answers to: its name and its log name.
+local function names_for(id)
+  local r = res.item(id)
+  local out = { name_of(id) }
+  if r and type(r.log_name) == "string" and r.log_name ~= "" then out[2] = r.log_name end
+  return out
+end
+
+local function trade(entries)
+  local npc = game.target()
+  if not npc or npc.kind ~= "npc" then
+    say("Target the NPC to trade to first.")
+    return
+  end
+  local plan = junk.trade_plan(game.items(INVENTORY), entries, names_for, name_of)
+  if plan.error then
+    say(plan.error .. " Nothing traded.")
+    return
+  end
+  local what = junk.words(plan.steps, name_of)
+  if settings.get("dry_run") then
+    say(("Dry run: would trade %s to %s."):format(what, npc.name))
+  else
+    local list = {}
+    for i, s in ipairs(plan.steps) do list[i] = { slot = s.slot, count = s.count } end
+    local ok, err = pcall(actions.trade, npc.id, list)
+    if not ok then
+      local why = tostring(err):gsub("^actions%.trade: ", "")
+      say(("Could not trade: %s."):format(why))
+      return
+    end
+    say(("Traded %s to %s."):format(what, npc.name))
+  end
+  if #plan.left > 0 then
+    say(("A trade holds %d stacks; not in this one: %s."):format(junk.TRADE_SLOTS, junk.words(plan.left, name_of)))
+  end
+end
+
+--------------------------------------------------------------------------------------------------------------------
 -- Auto mode: a timer that sees a shop open. Manual mode has no timer at all.
 --------------------------------------------------------------------------------------------------------------------
 
@@ -370,6 +414,8 @@ commands.register("junk", function(...)
     print_lists()
   elseif c.verb == "sell" then
     sell(false)
+  elseif c.verb == "trade" then
+    trade(c.entries)
   else
     local id
     if c.name then id = item_named(c.name) else id = item_highlighted() end

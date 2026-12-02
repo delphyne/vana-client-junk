@@ -5,20 +5,46 @@ local M = {}
 M.SCOPES = { "character", "global" }
 
 --------------------------------------------------------------------------------------------------------------------
--- The command: /junk [add | drop | remove | keep | sell | list | help] [local] [<n>] [<name>]
+-- The command: /junk [add | drop | remove | keep | sell | list | help] [local] [<n>] [<name>],
+-- and /junk trade [<n>] <item>[, [<n>] <item> ...]
 -- An item goes on the global list unless `local` says the character's (the user's choice, 2026-11-30: it was the
 -- other way round, with `global` the word). `global` is still taken, as the default spelled out.
 --------------------------------------------------------------------------------------------------------------------
 
-local VERBS = { add = true, drop = true, remove = true, keep = true, sell = true, list = true, help = true }
+local VERBS = { add = true, drop = true, remove = true, keep = true, sell = true, list = true, help = true,
+  trade = true }
 
--- The words typed after /junk as { verb, scope, n, name }, or { error = "..." }. No words: verb "window".
+local TRADE_USAGE = "/junk trade [<n>] <item>[, [<n>] <item> ...]"
+
+-- The words after /junk trade as a list of { n, pattern }: entries split at commas, each an optional count (nil:
+-- all you hold) and an item's name, id or glob. Or { error = "..." }.
+local function parse_trade(text)
+  local entries = {}
+  for raw in (text .. ","):gmatch("([^,]*),") do
+    local part = raw:match("^%s*(.-)%s*$")
+    if part == "" then return { error = TRADE_USAGE .. ": an item is missing between two commas, or at the end." } end
+    local n, pattern = part:match("^(%d+)%s+(.+)$")
+    if not n then pattern = part end -- (a number alone is an item's id)
+    n = n and tonumber(n)
+    if n and n < 1 then return { error = ("%s: the count of %s must be 1 or more."):format(TRADE_USAGE, pattern) } end
+    entries[#entries + 1] = { n = n, pattern = pattern }
+  end
+  return { verb = "trade", entries = entries }
+end
+
+-- The words typed after /junk as { verb, scope, n, name } (trade: { verb, entries }), or { error = "..." }. No
+-- words: verb "window".
 function M.parse(words)
   local at = 1
   local verb = (words[at] or ""):lower()
   if verb == "" then return { verb = "window" } end
   if not VERBS[verb] then return { error = ('Unknown command "%s". Try /junk help.'):format(words[at]) } end
   at = at + 1
+  if verb == "trade" then
+    local text = table.concat(words, " ", at):match("^%s*(.-)%s*$")
+    if text == "" then return { error = TRADE_USAGE .. ": name what to trade." } end
+    return parse_trade(text)
+  end
   local out = { verb = verb, scope = "global" }
   if verb == "sell" or verb == "list" or verb == "help" then
     if words[at] then return { error = ("/junk %s takes no more words."):format(verb) } end
@@ -214,6 +240,149 @@ function M.resolve(index, text)
   local id = tonumber(text)
   if id then return (id > 0 and id == math.floor(id)) and { math.floor(id) } or {} end
   return index[text:lower()] or {}
+end
+
+--------------------------------------------------------------------------------------------------------------------
+-- A trade: items handed to the targeted NPC, at most 8 stacks at once (the trade window's 8 places)
+--------------------------------------------------------------------------------------------------------------------
+
+M.TRADE_SLOTS = 8
+
+-- A function telling whether a name matches a typed pattern, any case: the whole name, `*` standing for any run of
+-- letters (none included) and `?` for one.
+function M.glob(pattern)
+  local lua = pattern:lower():gsub("[%^%$%(%)%%%.%[%]%+%-]", "%%%0"):gsub("%*", ".*"):gsub("%?", ".")
+  lua = "^" .. lua .. "$"
+  return function(name) return type(name) == "string" and name:lower():find(lua) ~= nil end
+end
+
+-- What one trade hands over, for an inventory (the client's Item tables: slot, id, count, locked), the parsed
+-- entries ({ n, pattern }) and `names(id)`, the names an item answers to (its name, its log name). Returns
+-- { steps = { { slot, id, count } ... }, left = { { id, count } ... } } or { error = "..." }.
+--
+-- Only free stacks count. An entry with no count takes every stack of each item it matches; one with a count takes
+-- that many of each item it matches, and is refused when you hold fewer. A pattern without * or ? names an item
+-- exactly (or by its id). The smallest stacks go first. Items are placed in the order typed (a glob's in bag
+-- order): one that does not fit in the places left trades the stacks that fit if it has no count, and nothing if it
+-- has one (all of its count or none); what did not fit is in `left`, for another trade. Two entries naming the same item share its stacks:
+-- the second takes what the first left.
+function M.trade_plan(items, entries, names, name_of)
+  local free, order = {}, {}
+  for _, it in ipairs(items) do
+    if it.locked == 0 and it.count > 0 then
+      if not free[it.id] then
+        free[it.id] = {}
+        order[#order + 1] = it.id
+      end
+      local stacks = free[it.id]
+      stacks[#stacks + 1] = { slot = it.slot, count = it.count }
+    end
+  end
+  for _, stacks in pairs(free) do
+    table.sort(stacks, function(a, b)
+      if a.count ~= b.count then return a.count < b.count end
+      return a.slot < b.slot
+    end)
+  end
+
+  -- Each entry as units, one per item: { id, parts = { {slot, count} ... }, whole }. `whole`: all or none.
+  local units = {}
+  for _, e in ipairs(entries) do
+    local id_typed = tonumber(e.pattern)
+    local matches = M.glob(e.pattern)
+    local found = 0
+    for _, id in ipairs(order) do
+      local hit = id_typed == id
+      if not hit and not id_typed then
+        for _, n in ipairs(names(id)) do
+          if matches(n) then
+            hit = true
+            break
+          end
+        end
+      end
+      if hit then
+        local stacks, total = free[id], 0
+        for _, st in ipairs(stacks) do total = total + st.count end
+        if total > 0 then
+          found = found + 1
+          local want = e.n or total
+          if want > total then
+            return { error = ("You have only %d %s (free to trade), not %d."):format(total, name_of(id), want) }
+          end
+          local parts = {}
+          for _, st in ipairs(stacks) do
+            if want == 0 then break end
+            local take = math.min(want, st.count)
+            if take > 0 then
+              parts[#parts + 1] = { slot = st.slot, count = take }
+              st.count = st.count - take
+              want = want - take
+            end
+          end
+          units[#units + 1] = { id = id, parts = parts, whole = e.n ~= nil }
+        end
+      end
+    end
+    if found == 0 then
+      return { error = ('You have no "%s" free to trade.'):format(e.pattern) }
+    end
+  end
+
+  -- Into the 8 places. A slot named twice is one place.
+  local steps, at, left = {}, {}, {}
+  local function room(parts)
+    local new = 0
+    for _, p in ipairs(parts) do
+      if not at[p.slot] then new = new + 1 end
+    end
+    return #steps + new <= M.TRADE_SLOTS
+  end
+  local function put(id, p)
+    local s = at[p.slot]
+    if s then
+      s.count = s.count + p.count
+    else
+      s = { slot = p.slot, id = id, count = p.count }
+      steps[#steps + 1] = s
+      at[p.slot] = s
+    end
+  end
+  local function leave(id, n)
+    for _, l in ipairs(left) do
+      if l.id == id then
+        l.count = l.count + n
+        return
+      end
+    end
+    left[#left + 1] = { id = id, count = n }
+  end
+  for _, u in ipairs(units) do
+    if room(u.parts) then
+      for _, p in ipairs(u.parts) do put(u.id, p) end
+    else
+      for _, p in ipairs(u.parts) do
+        if not u.whole and room({ p }) then put(u.id, p) else leave(u.id, p.count) end
+      end
+    end
+  end
+  return { steps = steps, left = left }
+end
+
+-- "12 Water Crystal, 1 Fire Crystal": a list of { id, count } (steps or what was left), an item's counts added up,
+-- in the order first named.
+function M.words(list, name_of)
+  local order, total = {}, {}
+  for _, s in ipairs(list) do
+    if not total[s.id] then
+      total[s.id] = 0
+      order[#order + 1] = s.id
+    end
+    total[s.id] = total[s.id] + s.count
+  end
+  local parts = {}
+  for _, id in ipairs(order) do parts[#parts + 1] = ("%d %s"):format(total[id], name_of(id)) end
+  return table.concat(parts, ", ")
 end
 
 return M
