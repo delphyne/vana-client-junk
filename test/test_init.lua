@@ -87,6 +87,7 @@ local function client(opts)
     sleep = function(s)
       if s >= 1 then c.sleeps[#c.sleeps + 1] = s end
       if s >= 1 and c.on_sleep then c.on_sleep(#c.sleeps) end
+      if c.ex and c.ex.tick then c.ex.tick() end
     end,
     timer = {
       every = function(s, fn)
@@ -177,7 +178,8 @@ end
 
 -- A Unity-like exchange as the event script 0xdc9 (zone 230) runs it: the item list; an item one at a time asks
 -- "Wow, ..." (waits), then "Buy ...?" Yes / No; Yes hands it over and says a line (waits), then the list again. Not
--- enough accolades: a line (waits), the list. A stackable: "And how many ...?" (the input window follows).
+-- enough accolades: a line (waits), the list. A stackable: "And how many ...? (1 to N)" (the input window follows),
+-- N the most the accolades buy, up to a stack.
 local function exchange(c, accolades)
   local LIST = { "Return to previous selection.", "Acheron Shield", "Dark Ring", "Silent Oil", "Next page." }
   local PRICE, ID = { ["Acheron Shield"] = 1000, ["Dark Ring"] = 500, ["Silent Oil"] = 10 },
@@ -192,7 +194,24 @@ local function exchange(c, accolades)
     end
     if ex.state == "poor" then return text("Urbiolaine : And you don't even have enough accolades! Ugh, what did I expect...") end
     if ex.state == "done" then return text("Urbiolaine : That's fine. I didn't want your stinking accolades anyway.") end
-    if ex.state == "howmany" then return text("Urbiolaine : And how many would you like? (1 to 12)") end
+    if ex.state == "howmany" then
+      return text(("Urbiolaine : And how many would you like? (1 to %d)"):format(math.min(12, ex.accolades // 10)))
+    end
+  end
+  -- The player at the input window: types the next of `ex.types` (0 cancels), as the script then sells them.
+  ex.types = {}
+  function ex.tick()
+    if ex.state ~= "howmany" or #ex.types == 0 then return end
+    local n = table.remove(ex.types, 1)
+    if n == 0 then
+      ex.state = "list"
+      return
+    end
+    ex.accolades = ex.accolades - n * PRICE[ex.item]
+    local slot = 0
+    for _, it in ipairs(c.items) do slot = math.max(slot, it.slot) end
+    c.items[#c.items + 1] = item(slot + 1, ID[ex.item], n)
+    ex.state = "done"
   end
   function ex.choose(i)
     if ex.state == "list" then
@@ -588,6 +607,37 @@ return {
     T.equal(ex.accolades, 3000)
     T.equal(ex.state, "list")
   end,
+  ["buy a stackable at an exchange: says what to type, a prompt at a time, and counts what came"] = function()
+    local c = client()
+    local ex = exchange(c, 5000)
+    ex.types = { 12, 8 }
+    T.equal(c.buy("20 silent oil"), {
+      "[junk] Type 12 and press Enter (the NPC allows 1 to 12).",
+      "[junk] Type 8 and press Enter (the NPC allows 1 to 12).",
+      '[junk] Bought 20 "Silent Oil".' })
+    T.equal(ex.accolades, 4800)
+    T.equal(ex.state, "list")
+  end,
+  ["buy a stackable at an exchange: the free slots cap it once the stack size is known; a cancel; max"] = function()
+    local c = client({ items = { item(1, 5555, 3) }, bag_size = 2 })
+    local ex = exchange(c, 5000)
+    ex.types = { 12 }
+    T.equal(c.buy("max silent oil"), {
+      "[junk] Type 12 and press Enter (the NPC allows 1 to 12).",
+      '[junk] Bought 12 "Silent Oil"; your inventory is full.' })
+    c = client()
+    ex = exchange(c, 5000)
+    ex.types = { 0 }
+    T.equal(c.buy("5 silent oil"), {
+      "[junk] Type 5 and press Enter (the NPC allows 1 to 12).",
+      '[junk] Bought 0 of 5 "Silent Oil"; nothing arrived; the NPC said "Urbiolaine : And how many would you like? (1 to 12)".' })
+    c = client()
+    ex = exchange(c, 25)
+    ex.types = { 2 }
+    T.equal(c.buy("max silent oil"), {
+      "[junk] Type 2 and press Enter (the NPC allows 1 to 2).",
+      '[junk] Bought 2 "Silent Oil"; the NPC allows none (out of points, or at a limit); press Escape to leave the quantity window.' })
+  end,
   ["buy all at an exchange: until the points run out, quoting the NPC"] = function()
     local c = client()
     exchange(c, 2500)
@@ -601,13 +651,12 @@ return {
     T.equal(c.buy("acheron shield"), { '[junk] Bought 0 of 1 "Acheron Shield"; your inventory is full.' })
     c = client()
     exchange(c, 5000)
-    T.equal(c.buy("silent oil"), { '[junk] Bought 0 of 1 "Silent Oil"; it is bought by quantity, which a mod cannot type yet: finish this one by hand.' })
     c = client()
     exchange(c, 5000)
     T.equal(c.buy("*r*"), { '[junk] "*r*" matches 3 items: Return to previous selection.; Acheron Shield; Dark Ring. Name one.' })
     T.equal(c.buy("kupo"), { '[junk] No item in this menu is "kupo". Only the items showing can be bought: page to it first.' })
     c.set("dry_run", true)
-    T.equal(c.buy("max dark ring"), { '[junk] Dry run: would buy as many as allowed of "Dark Ring" from this menu, one at a time.' })
+    T.equal(c.buy("max dark ring"), { '[junk] Dry run: would buy as many as allowed of "Dark Ring" from this menu.' })
     T.equal(c.chosen, {})
   end,
 }

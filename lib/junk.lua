@@ -453,10 +453,36 @@ function M.option_match(options, pattern)
   local matches = M.glob(pattern)
   local out = {}
   for i, text in ipairs(options) do
-    local name = text:match("^(.-)%s*%(") or text:match("^(.-)%s*:") or text:match("^(.-)\t") or text:match("^(.-)  ")
-    if matches(text) or (name and name ~= "" and matches(name)) then out[#out + 1] = i end
+    local name = M.option_name(text)
+    if matches(text) or (name ~= text and matches(name)) then out[#out + 1] = i end
   end
   return out
+end
+
+-- An exchange option's item name: its text before a " (", a ":", a tab or two spaces, or the whole text.
+function M.option_name(text)
+  local name = text:match("^(.-)%s*%(") or text:match("^(.-)%s*:") or text:match("^(.-)\t") or text:match("^(.-)  ")
+  if name and name ~= "" then return name end
+  return text
+end
+
+-- The most an exchange's "how many" line allows: the N of its "(1 to N)", commas allowed; nil without one.
+function M.quantity_max(line)
+  local n = line and line:match("%(%s*1%s+to%s+([%d,]+)%s*%)")
+  return n and tonumber((n:gsub(",", ""))) or nil
+end
+
+-- How many to type at an exchange's "how many": what is still wanted (nil for as many as allowed), the line's most,
+-- and what fits in the free slots when the stack size is known. Returns n, or 0 and "done", "space" or "max" (the
+-- line gave no number).
+function M.quantity_pick(want, max, stack, free)
+  if want and want <= 0 then return 0, "done" end
+  if free < 1 then return 0, "space" end
+  if not max or max < 1 then return 0, "max" end
+  local n = max
+  if stack then n = math.min(n, free * math.max(1, stack)) end
+  if want then n = math.min(n, want) end
+  return n
 end
 
 return M

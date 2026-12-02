@@ -385,14 +385,17 @@ local WHY = { space = "your inventory is full", gil = "out of gil" }
 
 --------------------------------------------------------------------------------------------------------------------
 -- /buy at an exchange run by an event (Sparks, Unity, ...): no shop window, a menu. For now only an item in the
--- menu showing (no paging or sub-menus), and only one bought a purchase at a time: a stackable item asks for its
--- quantity in the event's input window, which a mod cannot type into (input.press gives keys, not characters). Each
--- purchase picks the item, moves the waiting text on, says yes to "Buy ...?", and waits for the list to come back
--- and the item to arrive; the server decides, and its "not enough" or "limit" line is quoted when nothing came.
+-- menu showing (no paging or sub-menus). Each purchase picks the item, moves the waiting text on, says yes to
+-- "Buy ...?", and waits for the list to come back and the item to arrive; the server decides, and its "not enough"
+-- or "limit" line is quoted when nothing came. A stackable item asks "how many (1 to N)" in the event's input
+-- window, which a mod cannot type into (input.press gives keys, not characters): the mod works out the number (what
+-- is still wanted, the N, what fits in the free slots) and asks the player to type it, then waits for the items.
 --------------------------------------------------------------------------------------------------------------------
 
 -- Seconds a purchase may take, from the pick to the list showing again.
 local EXCHANGE_TIMEOUT = 15
+-- Seconds the player has to type a quantity.
+local TYPE_TIMEOUT = 120
 local STEP = 0.2
 
 local function total_held()
@@ -414,9 +417,10 @@ local function yes_option(menu)
 end
 
 -- One purchase, the item already picked: drives the event until its list shows again. Returns how it ended
--- ("back", "ended", "quantity", "timeout") and the NPC's last line.
-local function drive(label)
-  local left, confirmed, last = false, false, nil
+-- ("back", "ended", "quantity", "timeout") and the NPC's last line. `typed` is set once the quantity is in: the
+-- event is past its list and its "how many" line.
+local function drive(label, typed)
+  local left, confirmed, last = typed or false, false, nil
   local t = 0
   while t < EXCHANGE_TIMEOUT do
     local ev = game.event()
@@ -435,9 +439,26 @@ local function drive(label)
     elseif ev.text then
       left = true
       last = table.concat(ev.text.lines or {}, " ")
-      if last:lower():find("how many", 1, true) then return "quantity", last end
-      if ev.text.waiting then actions.advance() end
+      local asks = last:lower():find("how many", 1, true)
+      if asks and not typed then return "quantity", last end
+      if ev.text.waiting and not asks then actions.advance() end
     end
+    sleep(STEP)
+    t = t + STEP
+  end
+  return "timeout", last
+end
+
+-- The player is typing a quantity: wait until items arrive, the list comes back without them, the event ends or
+-- the time runs out. Returns "arrived", "back", "ended" or "timeout", and the NPC's last line.
+local function await_typed(label, before)
+  local t, last = 0, nil
+  while t < TYPE_TIMEOUT do
+    if total_held() > before then return "arrived", last end
+    local ev = game.event()
+    if not ev then return "ended", last end
+    if ev.text then last = table.concat(ev.text.lines or {}, " ") end
+    if ev.menu and has_option(ev.menu, label) then return "back", last end
     sleep(STEP)
     t = t + STEP
   end
@@ -459,12 +480,26 @@ local function exchange(c, menu)
   local label = menu.options[found[1]]
   local want = c.n ~= "max" and c.n or nil
   if settings.get("dry_run") then
-    say(("Dry run: would buy %s of \"%s\" from this menu, one at a time."):format(want or "as many as allowed", label))
+    say(("Dry run: would buy %s of \"%s\" from this menu."):format(want or "as many as allowed", label))
     return
   end
   if running then
     say("A sell or buy run is already going.")
     return
+  end
+  -- The stack size, once an item of this name is in the bag (before the first purchase, or after it).
+  local name, stack = junk.option_name(label):lower(), nil
+  local function learn()
+    if stack then return end
+    for _, it in ipairs(game.items(INVENTORY)) do
+      for _, n in ipairs(names_for(it.id)) do
+        if n:lower() == name then
+          local r = res.item(it.id)
+          stack = r and r.stack or 1
+          return
+        end
+      end
+    end
   end
   running = true
   local bought, why = 0, nil
@@ -483,6 +518,27 @@ local function exchange(c, menu)
       local before = total_held()
       actions.choose(at)
       local how, last = drive(label)
+      if how == "quantity" then
+        learn()
+        local max = junk.quantity_max(last)
+        local n, reason = junk.quantity_pick(want and want - bought, max, stack, free_slots())
+        if n == 0 then
+          why = (reason == "space" and "your inventory is full"
+            or max and "the NPC allows none (out of points, or at a limit)"
+            or ('the NPC gave no range: "%s"'):format(last))
+            .. "; press Escape to leave the quantity window"
+          break
+        end
+        say(("Type %d and press Enter (the NPC allows 1 to %d)."):format(n, max))
+        local got
+        got, last = await_typed(label, before)
+        if got ~= "arrived" then
+          why = got == "timeout" and "no quantity was typed in time"
+            or last and ('nothing arrived; the NPC said "%s"'):format(last) or "nothing arrived"
+          break
+        end
+        how, last = drive(label, true)
+      end
       local waited = 0
       while total_held() <= before and waited < ARRIVE do
         sleep(0.25)
@@ -490,15 +546,12 @@ local function exchange(c, menu)
       end
       if total_held() <= before then
         why = last and ('nothing arrived; the NPC said "%s"'):format(last) or "nothing arrived"
-        if how == "quantity" then
-          why = "it is bought by quantity, which a mod cannot type yet: finish this one by hand"
-        end
         break
       end
-      bought = bought + 1
+      bought = bought + (total_held() - before)
+      learn()
       if how ~= "back" then
-        why = how == "ended" and "the exchange ended" or how == "quantity" and "it asks for a quantity"
-          or "the exchange did not come back to its list"
+        why = how == "ended" and "the exchange ended" or "the exchange did not come back to its list"
         break
       end
     end

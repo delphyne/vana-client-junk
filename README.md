@@ -87,6 +87,9 @@ These NPCs sell through a conversation's menus, not a shop window. Open the menu
 - Each purchase picks the item, moves the NPC's lines on, answers Yes to "Buy ...?", and waits for the list to come
   back and the item to arrive. It repeats until the count, a full inventory, or a purchase that brings nothing; then
   it quotes the NPC's last line (not enough points, the weekly limit).
-- Items bought one at a time only. A stackable one asks "how many" in a number window a mod cannot type into yet:
-  `/buy` stops there and you finish that one by hand.
+- A stackable item asks "how many (1 to N)" in a number window a mod cannot type into yet, so `/buy` tells you
+  what to type: the least of what you still want, the N, and what fits in your free slots (once the item's stack
+  size is known from one in your bag). Type it and press Enter; `/buy` waits up to 2 minutes for the items, then
+  goes on, asking again for the next lot if you wanted more. Typing a different number is fine: it counts what
+  arrives. Escape (or "No") at the window ends the run.
 - Dry Run only says what it would buy.

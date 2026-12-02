@@ -263,6 +263,23 @@ return {
     T.equal({ junk.buy_step(0, 12, 1000, 10, 5) }, { 0, "done" })
     T.equal({ junk.buy_step(3, 12, 1000, 0, 5) }, { 3 })
   end,
+  ["quantity_max and quantity_pick: the N of (1 to N); wanted, N and the free space"] = function()
+    T.equal(junk.quantity_max("Urbiolaine : And how many would you like? (1 to 12)"), 12)
+    T.equal(junk.quantity_max("How many? (1 to 1,500)"), 1500)
+    T.equal(junk.quantity_max("How many?"), nil)
+    T.equal(junk.quantity_max(nil), nil)
+    T.equal({ junk.quantity_pick(20, 12, nil, 5) }, { 12 })
+    T.equal({ junk.quantity_pick(5, 12, 12, 5) }, { 5 })
+    T.equal({ junk.quantity_pick(nil, 99, 12, 2) }, { 24 })
+    T.equal({ junk.quantity_pick(nil, 99, 12, 0) }, { 0, "space" })
+    T.equal({ junk.quantity_pick(nil, nil, 12, 3) }, { 0, "max" })
+    T.equal({ junk.quantity_pick(nil, 0, 12, 3) }, { 0, "max" })
+    T.equal({ junk.quantity_pick(0, 12, 12, 3) }, { 0, "done" })
+  end,
+  ["option_name: the name before a cost or count"] = function()
+    T.equal(junk.option_name("Silent Oil (Cost: 10)"), "Silent Oil")
+    T.equal(junk.option_name("Acheron Shield"), "Acheron Shield")
+  end,
   ["option_match: the whole text or the name before a cost; a glob"] = function()
     local opts = { "Return to previous selection.", "Acheron Shield (1000 accolades)", "Dark Ring: 500", "Silent Oil" }
     T.equal(junk.option_match(opts, "acheron shield"), { 2 })
