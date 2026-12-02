@@ -383,6 +383,132 @@ end
 
 local WHY = { space = "your inventory is full", gil = "out of gil" }
 
+--------------------------------------------------------------------------------------------------------------------
+-- /buy at an exchange run by an event (Sparks, Unity, ...): no shop window, a menu. For now only an item in the
+-- menu showing (no paging or sub-menus), and only one bought a purchase at a time: a stackable item asks for its
+-- quantity in the event's input window, which a mod cannot type into (input.press gives keys, not characters). Each
+-- purchase picks the item, moves the waiting text on, says yes to "Buy ...?", and waits for the list to come back
+-- and the item to arrive; the server decides, and its "not enough" or "limit" line is quoted when nothing came.
+--------------------------------------------------------------------------------------------------------------------
+
+-- Seconds a purchase may take, from the pick to the list showing again.
+local EXCHANGE_TIMEOUT = 15
+local STEP = 0.2
+
+local function total_held()
+  local n = 0
+  for _, it in ipairs(game.items(INVENTORY)) do n = n + it.count end
+  return n
+end
+
+local function has_option(menu, label)
+  for i, text in ipairs(menu.options) do
+    if text == label then return i end
+  end
+end
+
+local function yes_option(menu)
+  for i, text in ipairs(menu.options) do
+    if text:lower():match("^yes") then return i end
+  end
+end
+
+-- One purchase, the item already picked: drives the event until its list shows again. Returns how it ended
+-- ("back", "ended", "quantity", "timeout") and the NPC's last line.
+local function drive(label)
+  local left, confirmed, last = false, false, nil
+  local t = 0
+  while t < EXCHANGE_TIMEOUT do
+    local ev = game.event()
+    if not ev then return "ended", last end
+    if ev.menu then
+      if has_option(ev.menu, label) then
+        if left then return "back", last end
+      else
+        left = true
+        local yes = yes_option(ev.menu)
+        if yes and not confirmed then
+          confirmed = true
+          actions.choose(yes)
+        end
+      end
+    elseif ev.text then
+      left = true
+      last = table.concat(ev.text.lines or {}, " ")
+      if last:lower():find("how many", 1, true) then return "quantity", last end
+      if ev.text.waiting then actions.advance() end
+    end
+    sleep(STEP)
+    t = t + STEP
+  end
+  return "timeout", last
+end
+
+local function exchange(c, menu)
+  local found = junk.option_match(menu.options, c.pattern)
+  if #found == 0 then
+    say(('No item in this menu is "%s". Only the items showing can be bought: page to it first.'):format(c.pattern))
+    return
+  end
+  if #found > 1 then
+    local parts = {}
+    for i, k in ipairs(found) do parts[i] = menu.options[k] end
+    say(('"%s" matches %d items: %s. Name one.'):format(c.pattern, #found, table.concat(parts, "; ")))
+    return
+  end
+  local label = menu.options[found[1]]
+  local want = c.n ~= "max" and c.n or nil
+  if settings.get("dry_run") then
+    say(("Dry run: would buy %s of \"%s\" from this menu, one at a time."):format(want or "as many as allowed", label))
+    return
+  end
+  if running then
+    say("A sell or buy run is already going.")
+    return
+  end
+  running = true
+  local bought, why = 0, nil
+  local ok, err = pcall(function()
+    while not want or bought < want do
+      if free_slots() < 1 then
+        why = "your inventory is full"
+        break
+      end
+      local ev = game.event()
+      local at = ev and ev.menu and has_option(ev.menu, label)
+      if not at then
+        why = "the item list is no longer showing"
+        break
+      end
+      local before = total_held()
+      actions.choose(at)
+      local how, last = drive(label)
+      local waited = 0
+      while total_held() <= before and waited < ARRIVE do
+        sleep(0.25)
+        waited = waited + 0.25
+      end
+      if total_held() <= before then
+        why = last and ('nothing arrived; the NPC said "%s"'):format(last) or "nothing arrived"
+        if how == "quantity" then
+          why = "it is bought by quantity, which a mod cannot type yet: finish this one by hand"
+        end
+        break
+      end
+      bought = bought + 1
+      if how ~= "back" then
+        why = how == "ended" and "the exchange ended" or how == "quantity" and "it asks for a quantity"
+          or "the exchange did not come back to its list"
+        break
+      end
+    end
+  end)
+  running = false
+  local of = want and bought < want and ("%d of %d"):format(bought, want) or tostring(bought)
+  say(("Bought %s \"%s\"%s."):format(of, label, (not want or bought < want) and why and ("; " .. why) or ""))
+  if not ok then error(err, 0) end
+end
+
 local function buy(c)
   if running then
     say("A sell or buy run is already going.")
@@ -390,12 +516,11 @@ local function buy(c)
   end
   local rows = game.shop()
   if not rows then
-    -- An exchange run by an event (Sparks, Unity, ...) shows a menu, not the shop window /buy works through.
     local ev = game.event()
     if ev and ev.menu then
-      say("This is an event menu (such as a Sparks exchange), not an NPC shop window: /buy cannot buy here.")
+      exchange(c, ev.menu)
     else
-      say("Open an NPC shop first.")
+      say("Open an NPC shop, or an exchange's item list (Sparks, Unity), first.")
     end
     return
   end

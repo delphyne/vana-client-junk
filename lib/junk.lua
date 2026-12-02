@@ -446,4 +446,17 @@ function M.buy_step(want, stack, gil, price, free)
   return n
 end
 
+-- The options of an event menu (an exchange such as Sparks or Unity) a typed name or glob picks, by their places
+-- (from 1). An option matches on its whole text or on its name alone: the text before a " (", a ":", a tab or two
+-- spaces, where a menu adds a cost or a count.
+function M.option_match(options, pattern)
+  local matches = M.glob(pattern)
+  local out = {}
+  for i, text in ipairs(options) do
+    local name = text:match("^(.-)%s*%(") or text:match("^(.-)%s*:") or text:match("^(.-)\t") or text:match("^(.-)  ")
+    if matches(text) or (name and name ~= "" and matches(name)) then out[#out + 1] = i end
+  end
+  return out
+end
+
 return M

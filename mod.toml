@@ -1,5 +1,5 @@
 name = "Junk"
-version = "0.5.0"
+version = "0.6.0"
 description = "Keeps a list of junk items and sells them to an NPC shop (or drops them), on a command or as the shop opens; trades items to an NPC by name or pattern; buys from a shop by name, a count or as many as you can."
 authors = ["delphyne"]
 # actions: the sales and drops of /junk sell, the trades of /trade and the purchases of /buy, sent when you type it (or a macro or key bind runs it).
@@ -41,5 +41,5 @@ help = "Trades items to the NPC you target, at most 8 stacks: each item by name,
 args = "[<n>] <item>[, ...]"
 
 [commands.buy]
-help = "Buys from the open NPC shop: one item by name, id or a pattern with * (it must match only one: the matches are listed with their ids). A count, or max (or all) for as many as your gil and inventory allow; none buys 1. /buy 12 silent oil."
+help = "Buys from the open NPC shop, or from an exchange's item list on screen (Sparks, Unity; items bought one at a time): one item by name, id or a pattern with * (it must match only one: the matches are listed). A count, or max (or all) for as many as you can; none buys 1. /buy 12 silent oil."
 args = "[<n> | max] <item>"

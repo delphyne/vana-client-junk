@@ -17,7 +17,7 @@ end
 local function client(opts)
   opts = opts or {}
   local c = {
-    lines = {}, sold = {}, dropped = {}, traded = {}, bought = {}, target = opts.target, gil = opts.gil or 0,
+    lines = {}, sold = {}, dropped = {}, traded = {}, bought = {}, chosen = {}, advanced = 0, target = opts.target, gil = opts.gil or 0,
     bag_size = opts.bag_size or 80, sleeps = {}, saves = 0, timers = {}, next_timer = 0, windows = {}, open = {}, updates = {},
     settings = opts.settings or {}, character = opts.character or {}, account = opts.account or {},
     items = opts.items or {}, shop = opts.shop, held = {},
@@ -49,7 +49,10 @@ local function client(opts)
       find_items = function(name) return c.held[name:lower()] or {} end,
       target = function() return c.target end,
       gil = function() return c.gil end,
-      event = function() return c.event end,
+      event = function()
+        if c.ex then return c.ex.view() end
+        return c.event
+      end,
       bag_size = function(bag) return bag == 0 and c.bag_size or 0 end,
     },
     actions = {
@@ -67,6 +70,14 @@ local function client(opts)
         for _, it in ipairs(c.items) do slot = math.max(slot, it.slot) end
         c.items[#c.items + 1] = item(slot + 1, r.item, count)
         c.gil = c.gil - r.price * count
+      end,
+      choose = function(i)
+        c.chosen[#c.chosen + 1] = i
+        if c.ex then c.ex.choose(i) end
+      end,
+      advance = function()
+        c.advanced = c.advanced + 1
+        if c.ex then c.ex.advance() end
       end,
       trade = function(npc, items)
         if c.trade_error then error(c.trade_error, 0) end
@@ -161,6 +172,52 @@ local function client(opts)
     return n
   end
   return c
+end
+
+
+-- A Unity-like exchange as the event script 0xdc9 (zone 230) runs it: the item list; an item one at a time asks
+-- "Wow, ..." (waits), then "Buy ...?" Yes / No; Yes hands it over and says a line (waits), then the list again. Not
+-- enough accolades: a line (waits), the list. A stackable: "And how many ...?" (the input window follows).
+local function exchange(c, accolades)
+  local LIST = { "Return to previous selection.", "Acheron Shield", "Dark Ring", "Silent Oil", "Next page." }
+  local PRICE, ID = { ["Acheron Shield"] = 1000, ["Dark Ring"] = 500, ["Silent Oil"] = 10 },
+    { ["Acheron Shield"] = 12345, ["Dark Ring"] = 100, ["Silent Oil"] = 5555 }
+  local ex = { state = "list", accolades = accolades }
+  local function text(t) return { text = { lines = { t }, waiting = true, open = 1 } } end
+  function ex.view()
+    if ex.state == "list" then return { menu = { question = "Which item?", options = LIST, cursor = 1 } } end
+    if ex.state == "wow" then return text("Urbiolaine : Wow, are you sure you want to waste your accolades on those?") end
+    if ex.state == "confirm" then
+      return { menu = { question = "Buy an " .. ex.item .. "?", options = { "Yes, please. (Cost: 1000 accolades)", "No, thank you." }, cursor = 1 } }
+    end
+    if ex.state == "poor" then return text("Urbiolaine : And you don't even have enough accolades! Ugh, what did I expect...") end
+    if ex.state == "done" then return text("Urbiolaine : That's fine. I didn't want your stinking accolades anyway.") end
+    if ex.state == "howmany" then return text("Urbiolaine : And how many would you like? (1 to 12)") end
+  end
+  function ex.choose(i)
+    if ex.state == "list" then
+      ex.item = LIST[i]
+      if ex.item == "Silent Oil" then ex.state = "howmany"
+      elseif ex.accolades < PRICE[ex.item] then ex.state = "poor"
+      else ex.state = "wow" end
+    elseif ex.state == "confirm" then
+      if i == 1 then
+        ex.accolades = ex.accolades - PRICE[ex.item]
+        local slot = 0
+        for _, it in ipairs(c.items) do slot = math.max(slot, it.slot) end
+        c.items[#c.items + 1] = item(slot + 1, ID[ex.item], 1)
+        ex.state = "done"
+      else
+        ex.state = "list"
+      end
+    end
+  end
+  function ex.advance()
+    if ex.state == "wow" then ex.state = "confirm"
+    elseif ex.state == "poor" or ex.state == "done" then ex.state = "list" end
+  end
+  c.ex = ex
+  return ex
 end
 
 local BAG = { item(1, 922, 12), item(2, 17, 3), item(3, 922, 5), item(4, 4096, 12) }
@@ -514,16 +571,43 @@ return {
     c.refuse_buy = true
     T.equal(c.buy("3 4097"), { "[junk] Bought no Ice Crystal: the shop sold nothing more." })
     c.shop = nil
-    T.equal(c.buy("fire crystal"), { "[junk] Open an NPC shop first." })
-    T.equal(c.buy("12"), { "[junk] Open an NPC shop first." })
-    c.event = { menu = { question = "Which?", options = { "Shields" }, cursor = 1 } }
-    T.equal(c.buy("acheron shield"),
-      { "[junk] This is an event menu (such as a Sparks exchange), not an NPC shop window: /buy cannot buy here." })
+    T.equal(c.buy("fire crystal"), { "[junk] Open an NPC shop, or an exchange's item list (Sparks, Unity), first." })
+    T.equal(c.buy("12"), { "[junk] Open an NPC shop, or an exchange's item list (Sparks, Unity), first." })
   end,
   ["buy in a dry run buys nothing and counts its own gil"] = function()
     local c = client({ gil = 50, settings = { dry_run = true }, shop = { { index = 1, item = 5555, price = 20 } } })
     T.equal(c.buy("max silent oil"), { "[junk] Dry run: would buy 2 Silent Oil for 40 gil.",
       "[junk] Dry run: would have bought 2 Silent Oil for 40 gil; out of gil." })
     T.equal(c.bought, {})
+  end,
+  ["buy at an exchange: picks the item, says yes, until the count"] = function()
+    local c = client()
+    local ex = exchange(c, 5000)
+    T.equal(c.buy("2 acheron shield"), { '[junk] Bought 2 "Acheron Shield".' })
+    T.equal(c.chosen, { 2, 1, 2, 1 })
+    T.equal(ex.accolades, 3000)
+    T.equal(ex.state, "list")
+  end,
+  ["buy all at an exchange: until the points run out, quoting the NPC"] = function()
+    local c = client()
+    exchange(c, 2500)
+    T.equal(c.buy("all acheron*"), { '[junk] Bought 2 "Acheron Shield"; nothing arrived; the NPC said "Urbiolaine : And you don\'t even have enough accolades! Ugh, what did I expect..."' .. "." })
+  end,
+  ["buy at an exchange: a full inventory, a stackable, several matches, none, a dry run"] = function()
+    local full = {}
+    for i = 1, 80 do full[i] = item(i, 17, 1) end
+    local c = client({ items = full })
+    exchange(c, 5000)
+    T.equal(c.buy("acheron shield"), { '[junk] Bought 0 of 1 "Acheron Shield"; your inventory is full.' })
+    c = client()
+    exchange(c, 5000)
+    T.equal(c.buy("silent oil"), { '[junk] Bought 0 of 1 "Silent Oil"; it is bought by quantity, which a mod cannot type yet: finish this one by hand.' })
+    c = client()
+    exchange(c, 5000)
+    T.equal(c.buy("*r*"), { '[junk] "*r*" matches 3 items: Return to previous selection.; Acheron Shield; Dark Ring. Name one.' })
+    T.equal(c.buy("kupo"), { '[junk] No item in this menu is "kupo". Only the items showing can be bought: page to it first.' })
+    c.set("dry_run", true)
+    T.equal(c.buy("max dark ring"), { '[junk] Dry run: would buy as many as allowed of "Dark Ring" from this menu, one at a time.' })
+    T.equal(c.chosen, {})
   end,
 }

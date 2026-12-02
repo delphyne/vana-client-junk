@@ -263,4 +263,12 @@ return {
     T.equal({ junk.buy_step(0, 12, 1000, 10, 5) }, { 0, "done" })
     T.equal({ junk.buy_step(3, 12, 1000, 0, 5) }, { 3 })
   end,
+  ["option_match: the whole text or the name before a cost; a glob"] = function()
+    local opts = { "Return to previous selection.", "Acheron Shield (1000 accolades)", "Dark Ring: 500", "Silent Oil" }
+    T.equal(junk.option_match(opts, "acheron shield"), { 2 })
+    T.equal(junk.option_match(opts, "dark ring"), { 3 })
+    T.equal(junk.option_match(opts, "silent oil"), { 4 })
+    T.equal(junk.option_match(opts, "*o*"), { 1, 2, 4 })
+    T.equal(junk.option_match(opts, "kupo"), {})
+  end,
 }
