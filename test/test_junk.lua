@@ -239,10 +239,13 @@ return {
     T.equal(p("4096"), { n = 1, pattern = "4096" })
     T.equal(p("3 4096"), { n = 3, pattern = "4096" })
     T.equal(p('2 "silent oil"'), { n = 2, pattern = "silent oil" })
-    for _, line in ipairs({ "", "12", "max", "all", "0 silent oil", '""' }) do
-      if line ~= "12" then assert(p(line).error, line .. " should be refused") end
-    end
+    assert(p("0 silent oil").error, "a count of 0 should be refused")
     T.equal(p("12"), { n = 1, pattern = "12" })
+    -- No item: the one the cursor is on.
+    T.equal(p(""), { n = 1 })
+    T.equal(p('""'), { n = 1 })
+    T.equal(p("max"), { n = "max" })
+    T.equal(p("All"), { n = "max" })
   end,
   ["shop_match: by name, log name, id or glob; one row per item, the cheapest"] = function()
     local rows = { { index = 1, item = FIRE, price = 10 }, { index = 2, item = WATER, price = 12 },
@@ -279,6 +282,33 @@ return {
   ["option_name: the name before a cost or count"] = function()
     T.equal(junk.option_name("Silent Oil (Cost: 10)"), "Silent Oil")
     T.equal(junk.option_name("Acheron Shield"), "Acheron Shield")
+    -- Sparks: each item a sentence, then the cost.
+    T.equal(junk.option_name("Acheron shield. (3000)"), "Acheron shield")
+    T.equal(junk.option_name("Outrider mask. (3000)"), "Outrider mask")
+    T.equal(junk.option_name("Thirty-six. (180 sparks)"), "Thirty-six")
+  end,
+  ["option_match on a Sparks list: the name without its period or cost"] = function()
+    local opts = { "Outrider mask. (3000)", "Acheron shield. (3000)", "Next page.", "None." }
+    T.equal(junk.option_match(opts, "acheron shield"), { 2 })
+    T.equal(junk.option_match(opts, "Acheron Shield"), { 2 })
+    T.equal(junk.option_match(opts, "*acheron*"), { 2 })
+  end,
+  ["not_an_item: the list's paging and leaving rows"] = function()
+    for _, t in ipairs({ "Next page.", "Previous page.", "Return to previous selection.", "None.", "Nothing." }) do
+      assert(junk.not_an_item(t), t)
+    end
+    assert(not junk.not_an_item("Acheron shield. (3000)"))
+    assert(not junk.not_an_item("Nothingness Ring. (500)"))
+  end,
+  ["count_options and count_pick: Sparks' One, Three, Twelve, Thirty-six"] = function()
+    local opts = { "One. (5 sparks)", "Three. (15 sparks)", "Twelve. (60 sparks)", "Thirty-six. (180 sparks)", "None." }
+    local counts = junk.count_options(opts)
+    T.equal(counts, { { place = 1, count = 1 }, { place = 2, count = 3 }, { place = 3, count = 12 }, { place = 4, count = 36 } })
+    T.equal({ junk.count_pick(counts, nil) }, { 4, 36 })
+    T.equal({ junk.count_pick(counts, 40) }, { 4, 36 })
+    T.equal({ junk.count_pick(counts, 20) }, { 3, 12 })
+    T.equal({ junk.count_pick(counts, 2) }, { 1, 1 })
+    T.equal(junk.count_options({ "Yes.", "No." }), {})
   end,
   ["option_match: the whole text or the name before a cost; a glob"] = function()
     local opts = { "Return to previous selection.", "Acheron Shield (1000 accolades)", "Dark Ring: 500", "Silent Oil" }

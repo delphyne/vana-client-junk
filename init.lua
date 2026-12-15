@@ -418,9 +418,10 @@ end
 
 -- One purchase, the item already picked: drives the event until its list shows again. Returns how it ended
 -- ("back", "ended", "quantity", "timeout") and the NPC's last line. `typed` is set once the quantity is in: the
--- event is past its list and its "how many" line.
-local function drive(label, typed)
-  local left, confirmed, last = typed or false, false, nil
+-- event is past its list and its "how many" line. `want`: how many are still wanted (nil: no limit), for a menu
+-- that asks how many by its options (Sparks: One, Three, Twelve, Thirty-six), answered once.
+local function drive(label, typed, want)
+  local left, confirmed, counted, last = typed or false, false, false, nil
   local t = 0
   while t < EXCHANGE_TIMEOUT do
     local ev = game.event()
@@ -431,7 +432,11 @@ local function drive(label, typed)
       else
         left = true
         local yes = yes_option(ev.menu)
-        if yes and not confirmed then
+        local counts = junk.count_options(ev.menu.options)
+        if #counts > 0 and not counted then
+          counted = true
+          actions.choose((junk.count_pick(counts, want)))
+        elseif yes and not confirmed then
           confirmed = true
           actions.choose(yes)
         end
@@ -466,7 +471,15 @@ local function await_typed(label, before)
 end
 
 local function exchange(c, menu)
-  local found = junk.option_match(menu.options, c.pattern)
+  local found
+  if c.pattern then
+    found = junk.option_match(menu.options, c.pattern)
+  elseif menu.cursor and menu.options[menu.cursor] and not junk.not_an_item(menu.options[menu.cursor]) then
+    found = { menu.cursor }
+  else
+    say("Put the cursor on an item in the list, or give its name.")
+    return
+  end
   if #found == 0 then
     say(('No item in this menu is "%s". Only the items showing can be bought: page to it first.'):format(c.pattern))
     return
@@ -517,7 +530,7 @@ local function exchange(c, menu)
       end
       local before = total_held()
       actions.choose(at)
-      local how, last = drive(label)
+      local how, last = drive(label, false, want and want - bought)
       if how == "quantity" then
         learn()
         local max = junk.quantity_max(last)
@@ -577,9 +590,20 @@ local function buy(c)
     end
     return
   end
-  local found = junk.shop_match(rows, c.pattern, names_for)
+  local found
+  if c.pattern then
+    found = junk.shop_match(rows, c.pattern, names_for)
+  else
+    -- The row the cursor is on in the shop's list (its item: the shop may list an item twice, the cheapest is bought).
+    local h = ui.native.highlighted()
+    if not (h and h.kind == "item" and h.window == "shop") then
+      say("Put the cursor on an item in the shop's list, or give its name.")
+      return
+    end
+    found = junk.shop_match(rows, tostring(h.id), names_for)
+  end
   if #found == 0 then
-    say(('This shop sells no "%s".'):format(c.pattern))
+    say(('This shop sells no "%s".'):format(c.pattern or name_of(ui.native.highlighted().id)))
     return
   end
   if #found > 1 then

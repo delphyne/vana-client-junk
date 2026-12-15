@@ -239,6 +239,48 @@ local function exchange(c, accolades)
   return ex
 end
 
+-- A Sparks exchange as Rolandienne's event 0x3e3 (zone 230) runs it: the list ("Name. (cost)"); an item picked asks
+-- "Receive how many?" by word if it stacks, then says "Are you sure you want to expend N sparks ...?" (waits),
+-- then "Make the exchange?" Yes. / No.; Yes hands it over (unless the sparks are short) and shows the list again.
+local function sparks(c, points)
+  local LIST = { "Acheron shield. (3000)", "Silent oil. (5)", "Next page.", "None." }
+  local PRICE, ID = { 3000, 5 }, { 12345, 5555 }
+  local ex = { state = "list", points = points, cursor = 1 }
+  function ex.view()
+    if ex.state == "list" then return { menu = { question = "Exchange up to 100000 Spa.", options = LIST, cursor = ex.cursor } } end
+    if ex.state == "howmany" then
+      return { menu = { question = "Receive how many?", options = { "One. (5 sparks)", "Three. (15 sparks)",
+        "Twelve. (60 sparks)", "Thirty-six. (180 sparks)", "None." }, cursor = 1 } }
+    end
+    if ex.state == "sure" then
+      return { text = { lines = { ("Are you sure you want to expend %d sparks of eminence on this?"):format(ex.cost) }, waiting = true, open = 1 } }
+    end
+    if ex.state == "confirm" then return { menu = { question = "Make the exchange?", options = { "Yes.", "No." }, cursor = 1 } } end
+  end
+  function ex.choose(i)
+    if ex.state == "list" then
+      ex.k, ex.n = i, 1
+      if i == 2 then ex.state = "howmany" else ex.cost, ex.state = PRICE[i], "sure" end
+    elseif ex.state == "howmany" then
+      ex.n = ({ 1, 3, 12, 36 })[i]
+      ex.cost, ex.state = ex.n * PRICE[ex.k], "sure"
+    elseif ex.state == "confirm" then
+      if i == 1 and ex.points >= ex.cost then
+        ex.points = ex.points - ex.cost
+        local slot = 0
+        for _, it in ipairs(c.items) do slot = math.max(slot, it.slot) end
+        c.items[#c.items + 1] = item(slot + 1, ID[ex.k], ex.n)
+      end
+      ex.state = "list"
+    end
+  end
+  function ex.advance()
+    if ex.state == "sure" then ex.state = "confirm" end
+  end
+  c.ex = ex
+  return ex
+end
+
 local BAG = { item(1, 922, 12), item(2, 17, 3), item(3, 922, 5), item(4, 4096, 12) }
 
 return {
@@ -593,6 +635,15 @@ return {
     T.equal(c.buy("fire crystal"), { "[junk] Open an NPC shop, or an exchange's item list (Sparks, Unity), first." })
     T.equal(c.buy("12"), { "[junk] Open an NPC shop, or an exchange's item list (Sparks, Unity), first." })
   end,
+  ["buy with no name: the row the cursor is on in the shop's list"] = function()
+    local c = client({ gil = 1000, shop = { { index = 1, item = 5555, price = 20 }, { index = 2, item = 4096, price = 9 } } })
+    T.equal(c.buy("max"), { "[junk] Put the cursor on an item in the shop's list, or give its name." })
+    c.highlighted = { window = "shop", kind = "item", id = 4096 }
+    T.equal(c.buy(""), { "[junk] Bought 1 Fire Crystal for 9 gil." })
+    T.equal(c.bought, { { row = 2, count = 1 } })
+    c.highlighted = { window = "items", kind = "item", id = 4096, bag = 0, slot = 4 }
+    T.equal(c.buy("max"), { "[junk] Put the cursor on an item in the shop's list, or give its name." })
+  end,
   ["buy in a dry run buys nothing and counts its own gil"] = function()
     local c = client({ gil = 50, settings = { dry_run = true }, shop = { { index = 1, item = 5555, price = 20 } } })
     T.equal(c.buy("max silent oil"), { "[junk] Dry run: would buy 2 Silent Oil for 40 gil.",
@@ -642,6 +693,25 @@ return {
     local c = client()
     exchange(c, 2500)
     T.equal(c.buy("all acheron*"), { '[junk] Bought 2 "Acheron Shield"; nothing arrived; the NPC said "Urbiolaine : And you don\'t even have enough accolades! Ugh, what did I expect..."' .. "." })
+  end,
+  ["buy at Sparks: the name without its period, the highlighted row, the count menu"] = function()
+    local c = client()
+    local ex = sparks(c, 10000)
+    T.equal(c.buy("2 acheron shield"), { '[junk] Bought 2 "Acheron shield. (3000)".' })
+    T.equal(ex.points, 4000)
+    c = client()
+    ex = sparks(c, 10000)
+    T.equal(c.buy("max"), { '[junk] Bought 3 "Acheron shield. (3000)"; nothing arrived; the NPC said "Are you sure you want to expend 3000 sparks of eminence on this?".' })
+    c = client()
+    ex = sparks(c, 1000)
+    ex.cursor = 2
+    T.equal(c.buy("max"), { '[junk] Bought 180 "Silent oil. (5)"; nothing arrived; the NPC said "Are you sure you want to expend 180 sparks of eminence on this?".' })
+    c = client()
+    ex = sparks(c, 1000)
+    T.equal(c.buy("15 silent oil"), { '[junk] Bought 15 "Silent oil. (5)".' })
+    T.equal(c.chosen, { 2, 3, 1, 2, 2, 1 })
+    ex.cursor = 3
+    T.equal(c.buy("max"), { "[junk] Put the cursor on an item in the list, or give its name." })
   end,
   ["buy at an exchange: a full inventory, a stackable, several matches, none, a dry run"] = function()
     local full = {}

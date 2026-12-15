@@ -65,13 +65,15 @@ the lists.
 
 ## Buying
 
-`/buy [<n> | max] <item>` buys from the NPC shop you have open (not a guild shop), or from an exchange's item
+`/buy [<n> | max] [<item>]` buys from the NPC shop you have open (not a guild shop), or from an exchange's item
 list (see "Exchanges" below).
 
 - The item is a name, an id or a pattern, as for `/trade`, and must match only one item in the shop. When it
   matches more, nothing is bought and the matches are listed with their ids and prices, so you can buy by id.
 - `/buy 12 silent oil` buys 12. No count buys 1. `max` (or `all`) buys as many as your gil and inventory allow:
   `/buy all acheron shield`.
+- With no item, the one the cursor is on in the shop's (or the exchange's) list is bought: highlight it, then
+  `/buy max`, or `/buy` for one. (`/buy 12` alone is still item id 12.)
 - A purchase is at most one stack and needs a free inventory slot, as the shop's own quantity window, so a larger
   buy is several purchases 1.5 seconds apart. It stops when the count is reached, the gil or the inventory runs out,
   the shop closes, or a purchase does not arrive (the server refused it). One line at the end says what was bought
@@ -80,14 +82,18 @@ list (see "Exchanges" below).
 ### Exchanges (Sparks, Unity and the like)
 
 These NPCs sell through a conversation's menus, not a shop window. Open the menu page that lists the item, then
-`/buy [<n> | max] <item>`:
+`/buy [<n> | max] [<item>]`, or highlight the item and `/buy max`:
 
 - The item is matched against the options on screen (the whole text, or the name before a cost in brackets or after
-  a colon). Only what is showing can be bought: page or pick the category to it first.
+  a colon, without the period Sparks puts after it: `Acheron shield. (3000)` is `acheron shield`). Only what is
+  showing can be bought: page or pick the category to it first.
 - Each purchase picks the item, moves the NPC's lines on, answers Yes to "Buy ...?", and waits for the list to come
   back and the item to arrive. It repeats until the count, a full inventory, or a purchase that brings nothing; then
   it quotes the NPC's last line (not enough points, the weekly limit).
-- A stackable item asks "how many (1 to N)" in a number window a mod cannot type into yet, so `/buy` tells you
+- Sparks asks how many of a stackable by its options (One, Three, Twelve, Thirty-six): `/buy` picks the largest
+  that is not more than you still want (Thirty-six for `max`). A lot the sparks cannot pay for brings nothing and
+  ends the run, so `max` can stop with a few sparks left that a smaller lot would still buy.
+- Elsewhere a stackable item asks "how many (1 to N)" in a number window a mod cannot type into yet, so `/buy` tells you
   what to type: the least of what you still want, the N, and what fits in your free slots (once the item's stack
   size is known from one in your bag). Type it and press Enter; `/buy` waits up to 2 minutes for the items, then
   goes on, asking again for the next lot if you wanted more. Typing a different number is fine: it counts what

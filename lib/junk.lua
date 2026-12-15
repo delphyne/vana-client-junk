@@ -384,10 +384,11 @@ end
 -- /buy: one item from the open NPC shop, a count of it or as many as gil and the bag allow
 --------------------------------------------------------------------------------------------------------------------
 
-local BUY_USAGE = "/buy [<n> | max] <item>"
+local BUY_USAGE = "/buy [<n> | max] [<item>]"
 
 -- The words typed after /buy as { n, pattern }, `n` a count of 1 or more or "max" (also typed "all"); no count is
--- 1. A lone number is an item id. Quotes are dropped, as for /trade. Or { error = "..." }.
+-- 1. A lone number is an item id. No item (pattern nil): the one the cursor is on. Quotes are dropped, as for
+-- /trade. Or { error = "..." }.
 function M.parse_buy(words)
   local text = table.concat(words, " "):gsub('"', ""):match("^%s*(.-)%s*$")
   local first, rest = text:match("^(%S+)%s+(.+)$")
@@ -398,9 +399,9 @@ function M.parse_buy(words)
     n, text = tonumber(first), rest
     if n < 1 then return { error = BUY_USAGE .. ": the count must be 1 or more." } end
   end
-  if text == "" or text:lower() == "max" or text:lower() == "all" then
-    return { error = BUY_USAGE .. ": name the item." }
-  end
+  -- No item: the one the cursor is on (/buy, /buy max).
+  if text == "" then return { n = n } end
+  if text:lower() == "max" or text:lower() == "all" then return { n = "max" } end
   return { n = n, pattern = text }
 end
 
@@ -462,8 +463,46 @@ end
 -- An exchange option's item name: its text before a " (", a ":", a tab or two spaces, or the whole text.
 function M.option_name(text)
   local name = text:match("^(.-)%s*%(") or text:match("^(.-)%s*:") or text:match("^(.-)\t") or text:match("^(.-)  ")
-  if name and name ~= "" then return name end
-  return text
+  if not name or name == "" then name = text end
+  -- Sparks writes each item as a sentence: "Acheron shield. (3000)".
+  local bare = name:match("^(.-)%.$")
+  if bare and bare ~= "" then return bare end
+  return name
+end
+
+-- Whether an option of an exchange's list moves about the menu rather than naming an item ("Next page.",
+-- "Return to previous selection.", "None.").
+function M.not_an_item(text)
+  local t = text:lower()
+  return t:find("^next page") or t:find("^previous page") or t:find("^return") or t:find("^none%.?$")
+    or t:find("^nothing%.?$") or false
+end
+
+-- The counts a "how many" menu offers by word (Sparks: "One. (5 sparks)", "Three. ...", "Twelve. ...",
+-- "Thirty-six. ..."), as { place, count } from the menu's options; empty when the options are not counts.
+local COUNT_WORDS = { one = 1, three = 3, twelve = 12, ["thirty-six"] = 36 }
+function M.count_options(options)
+  local out = {}
+  for i, text in ipairs(options) do
+    local n = COUNT_WORDS[M.option_name(text):lower()]
+    if n then out[#out + 1] = { place = i, count = n } end
+  end
+  return out
+end
+
+-- Which of `count_options` to pick: the largest that is not more than what is still wanted (nil: no limit), or the
+-- smallest when even that is more. The place, and its count.
+function M.count_pick(counts, want)
+  local best
+  for _, c in ipairs(counts) do
+    if (not want or c.count <= want) and (not best or c.count > best.count) then best = c end
+  end
+  if not best then
+    for _, c in ipairs(counts) do
+      if not best or c.count < best.count then best = c end
+    end
+  end
+  if best then return best.place, best.count end
 end
 
 -- The most an exchange's "how many" line allows: the N of its "(1 to N)", commas allowed; nil without one.
