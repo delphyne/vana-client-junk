@@ -3,8 +3,10 @@
 local T = require("test.t")
 
 local NAMES = { [17] = "Ash Log", [922] = "Bat Wing", [4096] = "Fire Crystal", [100] = "Ring", [101] = "Ring",
-  [555] = "Moldy Ring", [4097] = "Ice Crystal", [12345] = "Acheron Shield", [5555] = "Silent Oil" }
-local STACK = { [4096] = 12, [4097] = 12, [5555] = 12, [922] = 12 }
+  [555] = "Moldy Ring", [4097] = "Ice Crystal", [12345] = "Acheron Shield", [5555] = "Silent Oil",
+  [5945] = "Prize Powder" }
+local LOG_NAMES = { [5945] = "pinch of prize powder" }
+local STACK = { [4096] = 12, [4097] = 12, [5555] = 12, [922] = 12, [5945] = 99 }
 -- Moldy Ring is Rare, Ex and NoSale.
 local FLAGS = { [555] = 0xD000, [17] = 0x8000 }
 
@@ -41,7 +43,7 @@ local function client(opts)
     }),
     res = {
       name = function(kind, id) return kind == "item" and NAMES[id] or nil end,
-      item = function(id) return NAMES[id] and { name = NAMES[id], flags = FLAGS[id] or 0, stack = STACK[id] or 1 } or nil end,
+      item = function(id) return NAMES[id] and { name = NAMES[id], log_name = LOG_NAMES[id], flags = FLAGS[id] or 0, stack = STACK[id] or 1 } or nil end,
     },
     game = {
       shop = function() return c.shop end,
@@ -179,11 +181,17 @@ end
 -- A Unity-like exchange as the event script 0xdc9 (zone 230) runs it: the item list; an item one at a time asks
 -- "Wow, ..." (waits), then "Buy ...?" Yes / No; Yes hands it over and says a line (waits), then the list again. Not
 -- enough accolades: a line (waits), the list. A stackable: "And how many ...? (1 to N)" (the input window follows),
--- N the most the accolades buy, up to a stack.
-local function exchange(c, accolades)
+-- N the most the accolades buy, up to a stack. `powder`: the Silent Oil row is Prize Powder instead, written as the
+-- real menu writes it (the log name and the cost), its N up to 80 stacks of 99 as the script's.
+local function exchange(c, accolades, powder)
   local LIST = { "Return to previous selection.", "Acheron Shield", "Dark Ring", "Silent Oil", "Next page." }
   local PRICE, ID = { ["Acheron Shield"] = 1000, ["Dark Ring"] = 500, ["Silent Oil"] = 10 },
     { ["Acheron Shield"] = 12345, ["Dark Ring"] = 100, ["Silent Oil"] = 5555 }
+  local STACKABLE, MOST = "Silent Oil", 12
+  if powder then
+    STACKABLE, MOST = powder, 7920
+    LIST[4], PRICE[powder], ID[powder] = powder, 10, 5945
+  end
   local ex = { state = "list", accolades = accolades }
   local function text(t) return { text = { lines = { t }, waiting = true, open = 1 } } end
   function ex.view()
@@ -195,7 +203,7 @@ local function exchange(c, accolades)
     if ex.state == "poor" then return text("Urbiolaine : And you don't even have enough accolades! Ugh, what did I expect...") end
     if ex.state == "done" then return text("Urbiolaine : That's fine. I didn't want your stinking accolades anyway.") end
     if ex.state == "howmany" then
-      return text(("Urbiolaine : And how many would you like? (1 to %d)"):format(math.min(12, ex.accolades // 10)))
+      return text(("Urbiolaine : And how many would you like? (1 to %d)"):format(math.min(MOST, ex.accolades // 10)))
     end
   end
   -- The player at the input window: types the next of `ex.types` (0 cancels), as the script then sells them.
@@ -216,7 +224,7 @@ local function exchange(c, accolades)
   function ex.choose(i)
     if ex.state == "list" then
       ex.item = LIST[i]
-      if ex.item == "Silent Oil" then ex.state = "howmany"
+      if ex.item == STACKABLE then ex.state = "howmany"
       elseif ex.accolades < PRICE[ex.item] then ex.state = "poor"
       else ex.state = "wow" end
     elseif ex.state == "confirm" then
@@ -669,7 +677,7 @@ return {
     T.equal(ex.accolades, 4800)
     T.equal(ex.state, "list")
   end,
-  ["buy a stackable at an exchange: the free slots cap it once the stack size is known; a cancel; max"] = function()
+  ["buy a stackable at an exchange: the free slots cap it; a cancel; max"] = function()
     local c = client({ items = { item(1, 5555, 3) }, bag_size = 2 })
     local ex = exchange(c, 5000)
     ex.types = { 12 }
@@ -688,6 +696,20 @@ return {
     T.equal(c.buy("max silent oil"), {
       "[junk] Type 2 and press Enter (the NPC allows 1 to 2).",
       '[junk] Bought 2 "Silent Oil"; the NPC allows none (out of points, or at a limit); press Escape to leave the quantity window.' })
+  end,
+  ["buy a stackable at an exchange: the free slots cap it with none held, by the menu's log name"] = function()
+    local bag = {}
+    for i = 1, 77 do bag[i] = item(i, 17, 1) end
+    local c = client({ items = bag })
+    local ex = exchange(c, 50000, "Pinch of prize powder: 10 acc.")
+    ex.types = { 0 }
+    T.equal(c.buy("max *prize powder")[1], "[junk] Type 297 and press Enter (the NPC allows 1 to 5000).")
+    -- An item the tables do not have: the N alone, saying so.
+    c = client({ items = bag })
+    ex = exchange(c, 50000, "Kupo nut: 10 acc.")
+    ex.types = { 0 }
+    T.equal(c.buy("max kupo nut")[1], "[junk] Type 5000 and press Enter (the NPC allows 1 to 5000; "
+      .. "the item's stack size is not known, so check that it fits).")
   end,
   ["buy all at an exchange: until the points run out, quoting the NPC"] = function()
     local c = client()

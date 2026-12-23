@@ -279,6 +279,14 @@ return {
     T.equal({ junk.quantity_pick(nil, 0, 12, 3) }, { 0, "max" })
     T.equal({ junk.quantity_pick(0, 12, 12, 3) }, { 0, "done" })
   end,
+  ["stack_add: by every name in any case, the smallest where items share one"] = function()
+    local index = {}
+    junk.stack_add(index, { "Prize Powder", "pinch of prize powder" }, 99)
+    junk.stack_add(index, { "Ring", "" }, 12)
+    junk.stack_add(index, { "Ring" }, 1)
+    junk.stack_add(index, { "Ring" }, 99)
+    T.equal(index, { ["prize powder"] = 99, ["pinch of prize powder"] = 99, ring = 1 })
+  end,
   ["option_name: the name before a cost or count"] = function()
     T.equal(junk.option_name("Silent Oil (Cost: 10)"), "Silent Oil")
     T.equal(junk.option_name("Acheron Shield"), "Acheron Shield")

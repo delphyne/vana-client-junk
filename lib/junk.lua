@@ -209,6 +209,17 @@ function M.index_add(index, name, id)
   ids[#ids + 1] = id
 end
 
+-- Adds an item to an index of stack sizes by name (any case), under each of `names`. Items that share a name keep
+-- the smallest stack, so a quantity worked out from it fits whichever is meant.
+function M.stack_add(index, names, stack)
+  for _, name in ipairs(names) do
+    if type(name) == "string" and name ~= "" then
+      local k = name:lower()
+      index[k] = math.min(index[k] or stack, stack)
+    end
+  end
+end
+
 -- The ids a typed name means: a whole number is that id, else the index's ids for the name (any case). No patterns.
 function M.resolve(index, text)
   local id = tonumber(text)

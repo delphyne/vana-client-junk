@@ -94,8 +94,8 @@ These NPCs sell through a conversation's menus, not a shop window. Open the menu
   that is not more than you still want (Thirty-six for `max`). A lot the sparks cannot pay for brings nothing and
   ends the run, so `max` can stop with a few sparks left that a smaller lot would still buy.
 - Elsewhere a stackable item asks "how many (1 to N)" in a number window a mod cannot type into yet, so `/buy` tells you
-  what to type: the least of what you still want, the N, and what fits in your free slots (once the item's stack
-  size is known from one in your bag). Type it and press Enter; `/buy` waits up to 2 minutes for the items, then
+  what to type: the least of what you still want, the N, and what fits in your free slots (full stacks; room
+  left in a stack you already hold is not counted). Type it and press Enter; `/buy` waits up to 2 minutes for the items, then
   goes on, asking again for the next lot if you wanted more. Typing a different number is fine: it counts what
   arrives. Escape (or "No") at the window ends the run.
 - Dry Run only says what it would buy.

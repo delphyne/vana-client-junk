@@ -330,6 +330,22 @@ local function names_for(id)
   return out
 end
 
+-- Every item's stack size by its name and its log name, built on the first lookup in slices (res.item reads more
+-- than res.name, so smaller ones than names()). Not kept while it is empty, as names().
+local STACK_SLICE = 500
+local stacks
+local function stack_sizes()
+  if stacks then return stacks end
+  local built = {}
+  for id = 1, LAST_ID do
+    local r = res.item(id)
+    if r then junk.stack_add(built, { r.name, r.log_name }, math.max(1, r.stack or 1)) end
+    if id % STACK_SLICE == 0 then sleep(0.01) end
+  end
+  if next(built) then stacks = built end
+  return built
+end
+
 local function trade(entries)
   local npc = game.target()
   if not npc or npc.kind ~= "npc" then
@@ -500,23 +516,11 @@ local function exchange(c, menu)
     say("A sell or buy run is already going.")
     return
   end
-  -- The stack size, once an item of this name is in the bag (before the first purchase, or after it).
-  local name, stack = junk.option_name(label):lower(), nil
-  local function learn()
-    if stack then return end
-    for _, it in ipairs(game.items(INVENTORY)) do
-      for _, n in ipairs(names_for(it.id)) do
-        if n:lower() == name then
-          local r = res.item(it.id)
-          stack = r and r.stack or 1
-          return
-        end
-      end
-    end
-  end
   running = true
   local bought, why = 0, nil
   local ok, err = pcall(function()
+    -- Before the pick: the first lookup takes a moment, and the player could type a quantity meanwhile.
+    local stack = stack_sizes()[junk.option_name(label):lower()]
     while not want or bought < want do
       if free_slots() < 1 then
         why = "your inventory is full"
@@ -532,7 +536,8 @@ local function exchange(c, menu)
       actions.choose(at)
       local how, last = drive(label, false, want and want - bought)
       if how == "quantity" then
-        learn()
+        -- The N counts the points and not the free slots (Unity's goes up to 80 full stacks), so the space is ours to
+        -- work out. The menu names items by their log names ("Pinch of prize powder: 10 acc.").
         local max = junk.quantity_max(last)
         local n, reason = junk.quantity_pick(want and want - bought, max, stack, free_slots())
         if n == 0 then
@@ -542,7 +547,8 @@ local function exchange(c, menu)
             .. "; press Escape to leave the quantity window"
           break
         end
-        say(("Type %d and press Enter (the NPC allows 1 to %d)."):format(n, max))
+        say(("Type %d and press Enter (the NPC allows 1 to %d%s)."):format(n, max,
+          stack and "" or "; the item's stack size is not known, so check that it fits"))
         local got
         got, last = await_typed(label, before)
         if got ~= "arrived" then
@@ -562,7 +568,6 @@ local function exchange(c, menu)
         break
       end
       bought = bought + (total_held() - before)
-      learn()
       if how ~= "back" then
         why = how == "ended" and "the exchange ended" or "the exchange did not come back to its list"
         break
